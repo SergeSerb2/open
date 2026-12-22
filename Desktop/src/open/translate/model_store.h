@@ -13,7 +13,9 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/time/time.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "open/translate/backends.h"
 #include "open/translate/manifest.h"
 
@@ -40,7 +42,7 @@ void RegisterModelBackend();
 //   original profile, and any downloads live under the regular profile's
 //   Translations/private-<uuid>/ folder (deleted on close, and any crashed
 //   private-* leftovers are deleted when the regular store is created).
-class TranslateModelStore : public ModelBackend {
+class TranslateModelStore : public ModelBackend, public ProfileObserver {
  public:
   static std::unique_ptr<ModelBackend> Create(Profile* profile);
 
@@ -81,6 +83,9 @@ class TranslateModelStore : public ModelBackend {
 
   uint64_t CachedManifestSerialForTesting() const override;
   std::string LastManifestErrorForTesting() const override;
+
+  // ProfileObserver:
+  void OnProfileWillBeDestroyed(Profile* profile) override;
 
  private:
   struct CachedManifestData {
@@ -130,13 +135,14 @@ class TranslateModelStore : public ModelBackend {
 
   void EnsureManifest(bool user_initiated, ManifestCallback callback);
   void OnDiskManifestChecked(std::optional<CachedManifestData> cached);
+  void CleanupOtrStorage();
   void FetchRemoteManifest(bool is_background_refresh,
                            ManifestCallback refresh_done);
-  void OnManifestBodyFetched(std::unique_ptr<network::SimpleURLLoader> loader,
+  void OnManifestBodyFetched(uint64_t loader_id,
                              bool is_background_refresh,
                              ManifestCallback refresh_done,
                              std::optional<std::string> body);
-  void OnManifestSigFetched(std::unique_ptr<network::SimpleURLLoader> loader,
+  void OnManifestSigFetched(uint64_t loader_id,
                             bool is_background_refresh,
                             ManifestCallback refresh_done,
                             std::string manifest_body,
@@ -181,6 +187,8 @@ class TranslateModelStore : public ModelBackend {
                       std::string detail);
 
   raw_ptr<Profile> profile_;
+  bool profile_shutting_down_ = false;
+  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
   base::FilePath regular_root_;
   base::FilePath otr_root_;
   std::string otr_dir_name_;
@@ -192,6 +200,10 @@ class TranslateModelStore : public ModelBackend {
   bool refreshing_manifest_ = false;
   std::string last_manifest_error_;
   std::vector<ManifestWaiter> manifest_waiters_;
+
+  uint64_t next_manifest_loader_id_ = 1;
+  std::map<uint64_t, std::unique_ptr<network::SimpleURLLoader>>
+      manifest_loaders_;
 
   uint64_t next_download_id_ = 1;
   std::map<uint64_t, std::unique_ptr<ActiveDownload>> active_downloads_;

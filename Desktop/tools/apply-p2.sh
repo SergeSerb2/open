@@ -19,6 +19,7 @@ printf 'inline constexpr char kOpenDesktopVersion[] = "%s";\n' "$OPEN_DESKTOP_VE
 mkdir -p open/translate
 printf 'inline constexpr char kTranslateModelBaseUrl[] = "%s";\n' "${OPEN_TRANSLATE_MODEL_BASE_URL:-}" > open/translate/build_config.h
 printf 'inline constexpr char kTranslateManifestPublicKey[] = "%s";\n' "${OPEN_TRANSLATE_MANIFEST_PUBLIC_KEY:-}" >> open/translate/build_config.h
+printf 'inline constexpr unsigned long long kTranslateManifestMinSerial = %sULL;\n' "${OPEN_TRANSLATE_MANIFEST_MIN_SERIAL:-1}" >> open/translate/build_config.h
 cp "$desktop/webui/prototype/compile.py" open/webui/
 cp "$desktop/webui/sidebar/"{BUILD.gn,page.html,page.ts,page.css,panels.html,panels.css,panels.ts,overlay.html,overlay.ts,sidebar.html,sidebar.css,tokens.css,mark.png} open/webui/
 mkdir -p open/webui/sidebar open/webui/overlays/{toast,urlbar}

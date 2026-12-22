@@ -201,10 +201,26 @@ TranslateEngineHost::PendingRequest::operator=(PendingRequest&&) = default;
 TranslateEngineHost::PendingRequest::~PendingRequest() = default;
 
 TranslateEngineHost::TranslateEngineHost(Profile* profile)
-    : profile_(profile) {}
+    : profile_(profile) {
+  if (profile_) {
+    profile_observation_.Observe(profile_);
+  }
+}
 
 TranslateEngineHost::~TranslateEngineHost() {
+  profile_shutting_down_ = true;
+  profile_observation_.Reset();
   TeardownNow();
+}
+
+void TranslateEngineHost::OnProfileWillBeDestroyed(Profile* profile) {
+  if (profile != profile_) {
+    return;
+  }
+  profile_shutting_down_ = true;
+  profile_observation_.Reset();
+  TeardownNow();
+  profile_ = nullptr;
 }
 
 uint64_t TranslateEngineHost::TranslateBatch(
@@ -213,7 +229,7 @@ uint64_t TranslateEngineHost::TranslateBatch(
     bool html_mode,
     base::OnceCallback<void(mojom::TranslateBatchResultPtr)> callback) {
   const uint64_t id = next_request_id_++;
-  if (!IsFeatureAvailable()) {
+  if (profile_shutting_down_ || !profile_ || !IsFeatureAvailable()) {
     std::move(callback).Run(MakeErrorResult("Translation is not configured."));
     return id;
   }
@@ -335,7 +351,7 @@ void TranslateEngineHost::FetchWasm(FetchWasmCallback callback) {
 
 void TranslateEngineHost::FetchModelFiles(const std::string& pair,
                                           FetchModelFilesCallback callback) {
-  if (!IsValidPairCode(pair)) {
+  if (profile_shutting_down_ || !profile_ || !IsValidPairCode(pair)) {
     std::move(callback).Run(nullptr);
     return;
   }
@@ -450,7 +466,7 @@ void TranslateEngineHost::RunFileChooser(
 }
 
 void TranslateEngineHost::EnsureWebContents() {
-  if (web_contents_) {
+  if (web_contents_ || profile_shutting_down_ || !profile_) {
     return;
   }
   content::WebContents::CreateParams params(profile_);
@@ -559,12 +575,20 @@ void TranslateEngineHost::HandleEngineFailure(const std::string& error) {
     classify(std::move(req));
   }
 
+  auto self = weak_factory_.GetWeakPtr();
   for (auto& cb : terminal_failures) {
     std::move(cb).Run(MakeErrorResult(error));
+    if (!self) {
+      return;
+    }
   }
 
-  if (!retry_queue.empty() && IsFeatureAvailable()) {
-    pending_ = std::move(retry_queue);
+  if (!retry_queue.empty() && !profile_shutting_down_ && profile_ &&
+      IsFeatureAvailable()) {
+    while (!retry_queue.empty()) {
+      pending_.push_front(std::move(retry_queue.back()));
+      retry_queue.pop_back();
+    }
     EnsureWebContents();
   }
 }

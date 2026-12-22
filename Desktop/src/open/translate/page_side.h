@@ -9,6 +9,8 @@
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
 #include "content/public/browser/global_routing_id.h"
@@ -55,6 +57,7 @@ class PageSide : public content::WebContentsObserver {
     virtual void OnPageError(uint64_t session_id,
                              mojom::TranslateErrorCode code,
                              std::string detail) = 0;
+    virtual void OnPageNextTimeout(uint64_t session_id) {}
   };
 
   PageSide(content::WebContents* contents, Delegate* delegate);
@@ -81,6 +84,14 @@ class PageSide : public content::WebContentsObserver {
   // Drops all renderer handles and in-flight waits (navigation, crash, bfcache).
   void Reset();
 
+  // Rebinds to a primary main document restored from back/forward cache so
+  // Revert() can restore the original DOM for `session_id`.
+  void RestoreForDocument(content::RenderFrameHost* frame,
+                          uint64_t session_id,
+                          bool script_installed);
+
+  bool script_installed() const { return script_installed_; }
+
   // content::WebContentsObserver:
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
@@ -104,6 +115,9 @@ class PageSide : public content::WebContentsObserver {
   void OnApplyResult(uint64_t session_id,
                      size_t sent_count,
                      std::optional<base::Value> result);
+  void OnStartTimeout(uint64_t session_id);
+  void OnApplyTimeout(uint64_t session_id);
+  void OnNextTimeout(uint64_t session_id);
   void OnRemoteDisconnected();
   void FailSession(uint64_t session_id,
                    mojom::TranslateErrorCode code,
@@ -119,6 +133,9 @@ class PageSide : public content::WebContentsObserver {
   uint64_t last_batch_id_ = 0;
   bool script_installed_ = false;
   bool next_in_flight_ = false;
+  base::OneShotTimer start_timer_;
+  base::OneShotTimer apply_timer_;
+  base::OneShotTimer next_timer_;
 
   base::WeakPtrFactory<PageSide> weak_factory_{this};
 };

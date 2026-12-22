@@ -10,6 +10,7 @@
 #include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/system/sys_info.h"
 #include "net/base/url_util.h"
@@ -20,6 +21,7 @@
 #else
 inline constexpr char kTranslateModelBaseUrl[] = "";
 inline constexpr char kTranslateManifestPublicKey[] = "";
+inline constexpr unsigned long long kTranslateManifestMinSerial = 1ULL;
 #endif
 
 namespace open_desktop::translate {
@@ -47,6 +49,10 @@ TranslateConfig GetConfig() {
   TranslateConfig config;
   std::string raw_url(kTranslateModelBaseUrl);
   std::string raw_key(kTranslateManifestPublicKey);
+  uint64_t min_serial =
+      kTranslateManifestMinSerial >= 1ULL
+          ? static_cast<uint64_t>(kTranslateManifestMinSerial)
+          : 1ULL;
   const bool automation_active = open_desktop::automation::IsEnabled();
 
   if (automation_active) {
@@ -56,6 +62,14 @@ TranslateConfig GetConfig() {
     }
     if (cmd->HasSwitch(kPublicKeySwitch)) {
       raw_key = cmd->GetSwitchValueASCII(kPublicKeySwitch);
+    }
+    if (cmd->HasSwitch(kMinSerialSwitch)) {
+      uint64_t parsed_serial = 0;
+      if (base::StringToUint64(cmd->GetSwitchValueASCII(kMinSerialSwitch),
+                               &parsed_serial) &&
+          parsed_serial >= 1) {
+        min_serial = parsed_serial;
+      }
     }
   }
 
@@ -77,6 +91,7 @@ TranslateConfig GetConfig() {
 
   config.model_base_url = std::move(parsed_url);
   base::span(config.manifest_public_key).copy_from(*decoded);
+  config.min_manifest_serial = min_serial;
   config.valid = true;
   return config;
 }

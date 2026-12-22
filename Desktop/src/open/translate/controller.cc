@@ -9,6 +9,7 @@
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "components/translate/content/browser/content_translate_driver.h"
 #include "components/translate/core/common/language_detection_details.h"
+#include "content/public/browser/document_user_data.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -48,6 +49,34 @@ struct EngineBackendHolder : public base::SupportsUserData::Data {
   std::unique_ptr<EngineBackend> backend;
   inline static int key = 0;
 };
+
+// Persists per-document translation state across back/forward cache so Back
+// restores the true translated status and keeps Show Original working.
+class DocumentTranslateState
+    : public content::DocumentUserData<DocumentTranslateState> {
+ public:
+  ~DocumentTranslateState() override = default;
+
+  mojom::TranslateState state = mojom::TranslateState::kNone;
+  std::string detected_lang;
+  std::string source_lang;
+  std::string target_lang;
+  uint64_t session_id = 0;
+  uint32_t translated_pieces = 0;
+  uint32_t total_pieces = 0;
+  bool script_installed = false;
+  bool has_applied_translations = false;
+  bool always_auto_started = false;
+
+ private:
+  friend class content::DocumentUserData<DocumentTranslateState>;
+  explicit DocumentTranslateState(content::RenderFrameHost* rfh)
+      : content::DocumentUserData<DocumentTranslateState>(rfh) {}
+
+  DOCUMENT_USER_DATA_KEY_DECL();
+};
+
+DOCUMENT_USER_DATA_KEY_IMPL(DocumentTranslateState);
 
 std::vector<mojom::TranslateLanguagePtr> ToMojomLanguages(
     const std::vector<LanguageInfo>& infos) {
@@ -133,6 +162,14 @@ TranslateController::~TranslateController() {
   page_side_.reset();
 }
 
+void TranslateController::WebContentsDestroyed() {
+  CancelActiveWork();
+  page_side_.reset();
+  driver_observation_.Reset();
+  bar_handler_receiver_.reset();
+  bar_page_remote_.reset();
+}
+
 void TranslateController::BindBarHandler(
     mojo::PendingReceiver<mojom::TranslateBarHandler> receiver) {
   if (!IsFeatureAvailable()) {
@@ -151,7 +188,7 @@ void TranslateController::RemoveObserver(Observer* observer) {
 }
 
 void TranslateController::ShowBar() {
-  if (!IsFeatureAvailable()) {
+  if (!IsFeatureAvailable() || !web_contents()) {
     return;
   }
   const GURL& url = web_contents()->GetLastCommittedURL();
@@ -220,6 +257,10 @@ void TranslateController::DidFinishNavigation(
       navigation_handle->IsSameDocument()) {
     return;
   }
+  if (navigation_handle->IsServedFromBackForwardCache()) {
+    RestoreFromBackForwardCache();
+    return;
+  }
   ResetForNavigation();
 }
 
@@ -247,38 +288,65 @@ void TranslateController::OnLanguageDetermined(
   }
 
   const std::string lang = NormalizeLanguageCode(details.adopted_language);
-  if (lang.empty()) {
+  if (lang.empty() || !web_contents()) {
     return;
   }
-  detected_lang_ = lang;
-  source_lang_ = lang;
-  target_lang_ = ResolveTargetLanguage(profile);
+  content::RenderFrameHost* rfh = web_contents()->GetPrimaryMainFrame();
+  if (!rfh) {
+    return;
+  }
+  auto* doc_state = DocumentTranslateState::GetOrCreateForCurrentDocument(rfh);
 
-  if (source_lang_ == target_lang_) {
+  const std::string target = ResolveTargetLanguage(profile);
+  if (lang == target) {
     return;
   }
 
   const std::string host = CurrentPageHost();
-  if (HasNeverLanguage(profile, source_lang_) || HasNeverSite(profile, host)) {
+  if (HasNeverLanguage(profile, lang) || HasNeverSite(profile, host)) {
     return;
   }
 
-  if (HasAlwaysLanguage(profile, source_lang_)) {
+  if (HasAlwaysLanguage(profile, lang)) {
+    if (doc_state->always_auto_started) {
+      return;
+    }
+    doc_state->always_auto_started = true;
+    CancelActiveWork();
+    RevertIfNeeded();
+    detected_lang_ = lang;
+    source_lang_ = lang;
+    target_lang_ = target;
+    state_ = mojom::TranslateState::kOffered;
+    error_code_ = mojom::TranslateErrorCode::kNone;
+    error_message_.clear();
     bar_open_ = true;
     for (Observer& observer : observers_) {
       observer.OnTranslateBarRequested(web_contents());
     }
+    NotifyBar();
     RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
     return;
   }
 
-  if (state_ == mojom::TranslateState::kNone) {
-    state_ = mojom::TranslateState::kOffered;
-    error_code_ = mojom::TranslateErrorCode::kNone;
-    error_message_.clear();
-    NotifyBar();
-    RequestPlan(/*auto_proceed=*/false, /*user_initiated=*/false);
+  // Ignore repeated language detections once a document already has state.
+  if (state_ != mojom::TranslateState::kNone) {
+    if (detected_lang_.empty()) {
+      detected_lang_ = lang;
+      NotifyBar();
+    }
+    return;
   }
+
+  detected_lang_ = lang;
+  source_lang_ = lang;
+  target_lang_ = target;
+  state_ = mojom::TranslateState::kOffered;
+  error_code_ = mojom::TranslateErrorCode::kNone;
+  error_message_.clear();
+  // Never contact the model server on passive language detection; wait until
+  // the person opens the bar, starts translating, or has "Always translate" on.
+  NotifyBar();
 }
 
 void TranslateController::OnPageBatch(uint64_t session_id,
@@ -342,6 +410,24 @@ void TranslateController::OnPageError(uint64_t session_id,
   Fail(code, std::move(detail));
 }
 
+void TranslateController::OnPageNextTimeout(uint64_t session_id) {
+  if (session_id != session_id_ ||
+      state_ != mojom::TranslateState::kTranslating) {
+    return;
+  }
+  if (!in_flight_requests_.empty()) {
+    return;
+  }
+  if (translated_pieces_ > 0 || has_applied_translations_) {
+    state_ = mojom::TranslateState::kTranslated;
+    NotifyBar();
+    return;
+  }
+  CancelActiveWork();
+  Fail(mojom::TranslateErrorCode::kUnknown,
+       "Page did not respond to translation.");
+}
+
 void TranslateController::Observe(
     mojo::PendingRemote<mojom::TranslateBarPage> page) {
   bar_page_remote_.reset();
@@ -351,6 +437,9 @@ void TranslateController::Observe(
 
 void TranslateController::SetSolidRects(
     std::vector<mojom::SolidRectPtr> rects) {
+  if (!web_contents()) {
+    return;
+  }
   for (Observer& observer : observers_) {
     observer.OnTranslateBarSolidRects(web_contents(), rects);
   }
@@ -373,20 +462,15 @@ void TranslateController::SelectLanguages(const std::string& source_lang,
   if (!changed) {
     return;
   }
-  if (state_ == mojom::TranslateState::kTranslating ||
-      state_ == mojom::TranslateState::kTranslated) {
-    CancelActiveWork();
-    if (page_side_) {
-      page_side_->Revert();
-    }
-    RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
-  } else {
-    CancelActiveWork();
-    state_ = mojom::TranslateState::kOffered;
-    error_code_ = mojom::TranslateErrorCode::kNone;
-    error_message_.clear();
-    RequestPlan(/*auto_proceed=*/false, /*user_initiated=*/true);
-  }
+  const bool was_active = (state_ == mojom::TranslateState::kTranslating ||
+                           state_ == mojom::TranslateState::kTranslated);
+  CancelActiveWork();
+  RevertIfNeeded();
+  state_ = mojom::TranslateState::kOffered;
+  error_code_ = mojom::TranslateErrorCode::kNone;
+  error_message_.clear();
+  NotifyBar();
+  RequestPlan(/*auto_proceed=*/was_active, /*user_initiated=*/true);
 }
 
 void TranslateController::Translate() {
@@ -407,6 +491,16 @@ void TranslateController::Translate() {
     ConfirmDownload();
     return;
   }
+  if (state_ == mojom::TranslateState::kTranslating ||
+      state_ == mojom::TranslateState::kTranslated ||
+      state_ == mojom::TranslateState::kFailed) {
+    CancelActiveWork();
+    RevertIfNeeded();
+    state_ = mojom::TranslateState::kOffered;
+    error_code_ = mojom::TranslateErrorCode::kNone;
+    error_message_.clear();
+    NotifyBar();
+  }
   RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
 }
 
@@ -422,10 +516,11 @@ void TranslateController::ConfirmDownload() {
 
 void TranslateController::CancelDownload() {
   if (active_download_id_ != 0) {
-    if (auto* store = GetModelBackend(GetProfile())) {
-      store->CancelDownload(active_download_id_);
-    }
+    const uint64_t dl_id = active_download_id_;
     active_download_id_ = 0;
+    if (auto* store = GetModelBackend(GetProfile())) {
+      store->CancelDownload(dl_id);
+    }
   }
   downloaded_bytes_ = 0;
   download_progress_ = 0.0f;
@@ -440,11 +535,7 @@ void TranslateController::CancelDownload() {
 
 void TranslateController::ShowOriginal() {
   CancelActiveWork();
-  if (page_side_) {
-    page_side_->Revert();
-  }
-  translated_pieces_ = 0;
-  total_pieces_ = 0;
+  RevertIfNeeded();
   state_ = mojom::TranslateState::kOffered;
   error_code_ = mojom::TranslateErrorCode::kNone;
   error_message_.clear();
@@ -455,8 +546,12 @@ void TranslateController::Retry() {
   if (!IsFeatureAvailable()) {
     return;
   }
+  CancelActiveWork();
+  RevertIfNeeded();
+  state_ = mojom::TranslateState::kOffered;
   error_code_ = mojom::TranslateErrorCode::kNone;
   error_message_.clear();
+  NotifyBar();
   RequestPlan(/*auto_proceed=*/true, /*user_initiated=*/true);
 }
 
@@ -509,13 +604,18 @@ void TranslateController::Dismiss() {
       state_ == mojom::TranslateState::kFailed) {
     state_ = mojom::TranslateState::kNone;
   }
-  for (Observer& observer : observers_) {
-    observer.OnTranslateBarDismissed(web_contents());
+  if (web_contents()) {
+    for (Observer& observer : observers_) {
+      observer.OnTranslateBarDismissed(web_contents());
+    }
   }
   NotifyBar();
 }
 
 Profile* TranslateController::GetProfile() const {
+  if (!web_contents()) {
+    return nullptr;
+  }
   return Profile::FromBrowserContext(web_contents()->GetBrowserContext());
 }
 
@@ -525,11 +625,17 @@ bool TranslateController::IsPrivateWindow() const {
 }
 
 std::string TranslateController::CurrentPageHost() const {
+  if (!web_contents()) {
+    return std::string();
+  }
   const GURL& url = web_contents()->GetLastCommittedURL();
   return url.SchemeIsHTTPOrHTTPS() ? url.host() : std::string();
 }
 
 void TranslateController::ObserveTranslateDriver() {
+  if (!web_contents()) {
+    return;
+  }
   if (auto* client = ChromeTranslateClient::FromWebContents(web_contents())) {
     if (auto* driver = client->translate_driver()) {
       driver_observation_.Observe(driver);
@@ -547,6 +653,7 @@ void TranslateController::ResetForNavigation() {
   current_plan_ = PairPlan{};
   translated_pieces_ = 0;
   total_pieces_ = 0;
+  has_applied_translations_ = false;
   downloaded_bytes_ = 0;
   download_progress_ = 0.0f;
   error_code_ = mojom::TranslateErrorCode::kNone;
@@ -557,36 +664,122 @@ void TranslateController::ResetForNavigation() {
     if (bar_page_remote_.is_bound()) {
       bar_page_remote_->Close();
     }
-    for (Observer& observer : observers_) {
-      observer.OnTranslateBarDismissed(web_contents());
+    if (web_contents()) {
+      for (Observer& observer : observers_) {
+        observer.OnTranslateBarDismissed(web_contents());
+      }
     }
   }
   NotifyBar();
 }
 
+void TranslateController::RestoreFromBackForwardCache() {
+  CancelActiveWork();
+  current_plan_ = PairPlan{};
+  downloaded_bytes_ = 0;
+  download_progress_ = 0.0f;
+  error_code_ = mojom::TranslateErrorCode::kNone;
+  error_message_.clear();
+
+  content::RenderFrameHost* rfh =
+      web_contents() ? web_contents()->GetPrimaryMainFrame() : nullptr;
+  DocumentTranslateState* doc_state =
+      rfh ? DocumentTranslateState::GetForCurrentDocument(rfh) : nullptr;
+  if (!doc_state || doc_state->state == mojom::TranslateState::kNone) {
+    ResetForNavigation();
+    return;
+  }
+
+  detected_lang_ = doc_state->detected_lang;
+  source_lang_ = doc_state->source_lang;
+  target_lang_ = doc_state->target_lang;
+  session_id_ = doc_state->session_id;
+  next_session_id_ = std::max(next_session_id_, session_id_);
+  translated_pieces_ = doc_state->translated_pieces;
+  total_pieces_ = doc_state->total_pieces;
+  has_applied_translations_ = doc_state->has_applied_translations;
+  if (doc_state->state == mojom::TranslateState::kTranslating) {
+    state_ = has_applied_translations_ ? mojom::TranslateState::kTranslated
+                                       : mojom::TranslateState::kOffered;
+  } else {
+    state_ = doc_state->state;
+  }
+  if (page_side_) {
+    page_side_->RestoreForDocument(rfh, doc_state->session_id,
+                                   doc_state->script_installed);
+  }
+  if (bar_open_) {
+    bar_open_ = false;
+    if (bar_page_remote_.is_bound()) {
+      bar_page_remote_->Close();
+    }
+    if (web_contents()) {
+      for (Observer& observer : observers_) {
+        observer.OnTranslateBarDismissed(web_contents());
+      }
+    }
+  }
+  NotifyBar();
+}
+
+void TranslateController::SyncDocumentState() {
+  if (!web_contents()) {
+    return;
+  }
+  content::RenderFrameHost* rfh = web_contents()->GetPrimaryMainFrame();
+  if (!rfh || !rfh->IsActive()) {
+    return;
+  }
+  auto* doc_state = DocumentTranslateState::GetOrCreateForCurrentDocument(rfh);
+  doc_state->state = state_;
+  doc_state->detected_lang = detected_lang_;
+  doc_state->source_lang = source_lang_;
+  doc_state->target_lang = target_lang_;
+  doc_state->session_id = session_id_;
+  doc_state->translated_pieces = translated_pieces_;
+  doc_state->total_pieces = total_pieces_;
+  doc_state->has_applied_translations = has_applied_translations_;
+  doc_state->script_installed = page_side_ && page_side_->script_installed();
+}
+
+void TranslateController::RevertIfNeeded() {
+  if (page_side_ &&
+      (has_applied_translations_ || page_side_->script_installed())) {
+    page_side_->Revert();
+  }
+  has_applied_translations_ = false;
+  translated_pieces_ = 0;
+  total_pieces_ = 0;
+}
+
 void TranslateController::CancelActiveWork() {
   ++plan_token_;
   ++download_token_;
+  Profile* profile = GetProfile();
   if (active_download_id_ != 0) {
-    if (auto* store = GetModelBackend(GetProfile())) {
-      store->CancelDownload(active_download_id_);
-    }
+    const uint64_t dl_id = active_download_id_;
     active_download_id_ = 0;
+    if (auto* store = GetModelBackend(profile)) {
+      store->CancelDownload(dl_id);
+    }
   }
   if (!in_flight_requests_.empty()) {
-    if (auto* engine = GetEngineBackend(GetProfile())) {
-      for (const auto& [_, sub] : in_flight_requests_) {
+    // Move the map before cancelling because CancelRequest invokes callbacks
+    // synchronously, which would erase entries during iteration.
+    auto active = std::move(in_flight_requests_);
+    in_flight_requests_.clear();
+    if (auto* engine = GetEngineBackend(profile)) {
+      for (const auto& [_, sub] : active) {
         if (sub.engine_request_id != 0) {
           engine->CancelRequest(sub.engine_request_id);
         }
       }
     }
-    in_flight_requests_.clear();
   }
   if (page_side_) {
     page_side_->Stop();
   }
-  ++session_id_;
+  session_id_ = ++next_session_id_;
 }
 
 void TranslateController::RequestPlan(bool auto_proceed, bool user_initiated) {
@@ -618,6 +811,15 @@ void TranslateController::OnPairPlanned(uint64_t token,
   }
   current_plan_ = std::move(plan);
   if (!auto_proceed) {
+    if (!current_plan_.supported && !source_lang_.empty() &&
+        !target_lang_.empty() && source_lang_ != target_lang_) {
+      error_code_ = mojom::TranslateErrorCode::kUnsupportedPair;
+      error_message_ =
+          "This language is not available for on-device translation yet.";
+    } else if (error_code_ == mojom::TranslateErrorCode::kUnsupportedPair) {
+      error_code_ = mojom::TranslateErrorCode::kNone;
+      error_message_.clear();
+    }
     NotifyBar();
     return;
   }
@@ -707,7 +909,8 @@ void TranslateController::BeginTranslating() {
          "Translation engine is unavailable.");
     return;
   }
-  ++session_id_;
+  RevertIfNeeded();
+  session_id_ = ++next_session_id_;
   translated_pieces_ = 0;
   total_pieces_ = 0;
   in_flight_requests_.clear();
@@ -779,6 +982,7 @@ void TranslateController::OnEngineBatchResult(
         PageTranslatedPiece{sub.piece_ids[i], result->outputs[i]});
   }
   translated_pieces_ += static_cast<uint32_t>(translated.size());
+  has_applied_translations_ = true;
   if (page_side_) {
     page_side_->ApplyBatch(sub.session_id, sub.batch_id, std::move(translated));
   }
@@ -799,6 +1003,10 @@ void TranslateController::Fail(mojom::TranslateErrorCode code,
 }
 
 void TranslateController::NotifyBar() {
+  if (!web_contents()) {
+    return;
+  }
+  SyncDocumentState();
   auto model = BuildBarModel();
   if (bar_page_remote_.is_bound()) {
     bar_page_remote_->Update(model.Clone());

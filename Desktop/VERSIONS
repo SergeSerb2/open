@@ -24,6 +24,7 @@ OPEN_DESKTOP_UPDATE_KEY=
 # Empty until a host is chosen; when empty, the feature stays hidden and makes no request.
 OPEN_TRANSLATE_MODEL_BASE_URL=
 OPEN_TRANSLATE_MANIFEST_PUBLIC_KEY=
+OPEN_TRANSLATE_MANIFEST_MIN_SERIAL=1
 
 # Pinned Bergamot WASM+SIMD translation engine (v0.4.5+321be8a).
 # Fetched and SHA-256 verified by Desktop/tools/remote/prepare.sh; never committed.

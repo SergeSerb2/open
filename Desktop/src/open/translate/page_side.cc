@@ -29,6 +29,8 @@ constexpr size_t kMaxBatchBytes = 6144;
 constexpr uint32_t kMaxPieceId = 1000000;
 constexpr uint32_t kMaxTotalPieces = 100000;
 constexpr size_t kMaxErrorBytes = 256;
+constexpr base::TimeDelta kPageOpTimeout = base::Seconds(15);
+constexpr base::TimeDelta kPageNextTimeout = base::Seconds(15);
 
 size_t CountUtf8Chars(std::string_view text) {
   size_t count = 0;
@@ -194,6 +196,9 @@ void PageSide::Start(uint64_t session_id,
   script += "globalThis.__openTranslate ? globalThis.__openTranslate.start(" +
             options_json + ") : null;";
 
+  start_timer_.Start(FROM_HERE, kPageOpTimeout,
+                     base::BindOnce(&PageSide::OnStartTimeout,
+                                    weak_factory_.GetWeakPtr(), session_id));
   remote_->ExecuteOpenTranslateScript(
       bound_document_token_, script,
       base::BindOnce(&PageSide::OnStartResult, weak_factory_.GetWeakPtr(),
@@ -234,6 +239,9 @@ void PageSide::ApplyBatch(uint64_t session_id,
   const std::string script =
       "globalThis.__openTranslate ? globalThis.__openTranslate.apply(" +
       payload_json + ") : null;";
+  apply_timer_.Start(FROM_HERE, kPageOpTimeout,
+                     base::BindOnce(&PageSide::OnApplyTimeout,
+                                    weak_factory_.GetWeakPtr(), session_id));
   remote_->ExecuteOpenTranslateScript(
       bound_document_token_, script,
       base::BindOnce(&PageSide::OnApplyResult, weak_factory_.GetWeakPtr(),
@@ -245,6 +253,9 @@ void PageSide::Stop() {
   active_session_id_ = 0;
   last_batch_id_ = 0;
   next_in_flight_ = false;
+  start_timer_.Stop();
+  apply_timer_.Stop();
+  next_timer_.Stop();
   if (prev_session != 0 && remote_.is_bound() && script_installed_ &&
       IsBoundFrameActive()) {
     remote_->ExecuteOpenTranslateScript(
@@ -260,11 +271,18 @@ void PageSide::Revert() {
   last_session_id_ = 0;
   last_batch_id_ = 0;
   next_in_flight_ = false;
-  if (target_session != 0 && remote_.is_bound() && script_installed_ &&
-      IsBoundFrameActive()) {
-    remote_->ExecuteOpenTranslateScript(
-        bound_document_token_, BuildMethodCall("revert", target_session),
-        base::DoNothing());
+  start_timer_.Stop();
+  apply_timer_.Stop();
+  next_timer_.Stop();
+  if (target_session != 0 && script_installed_) {
+    if (!remote_.is_bound() && web_contents()) {
+      EnsureBound(web_contents()->GetPrimaryMainFrame());
+    }
+    if (remote_.is_bound() && IsBoundFrameActive()) {
+      remote_->ExecuteOpenTranslateScript(
+          bound_document_token_, BuildMethodCall("revert", target_session),
+          base::DoNothing());
+    }
   }
 }
 
@@ -274,17 +292,36 @@ void PageSide::Reset() {
   last_batch_id_ = 0;
   script_installed_ = false;
   next_in_flight_ = false;
+  start_timer_.Stop();
+  apply_timer_.Stop();
+  next_timer_.Stop();
   bound_frame_id_ = content::GlobalRenderFrameHostId();
   bound_document_token_ = blink::DocumentToken();
   remote_.reset();
   weak_factory_.InvalidateWeakPtrs();
 }
 
+void PageSide::RestoreForDocument(content::RenderFrameHost* frame,
+                                  uint64_t session_id,
+                                  bool script_installed) {
+  Reset();
+  if (!frame || !frame->IsRenderFrameLive() || !frame->IsActive() ||
+      !script_installed || session_id == 0) {
+    return;
+  }
+  if (!EnsureBound(frame)) {
+    return;
+  }
+  last_session_id_ = session_id;
+  script_installed_ = true;
+}
+
 void PageSide::DidFinishNavigation(
     content::NavigationHandle* navigation_handle) {
   if (!navigation_handle || !navigation_handle->HasCommitted() ||
       !navigation_handle->IsInPrimaryMainFrame() ||
-      navigation_handle->IsSameDocument()) {
+      navigation_handle->IsSameDocument() ||
+      navigation_handle->IsServedFromBackForwardCache()) {
     return;
   }
   Reset();
@@ -354,6 +391,9 @@ void PageSide::PullNext() {
   }
   const uint64_t session_id = active_session_id_;
   next_in_flight_ = true;
+  next_timer_.Start(FROM_HERE, kPageNextTimeout,
+                    base::BindOnce(&PageSide::OnNextTimeout,
+                                   weak_factory_.GetWeakPtr(), session_id));
   remote_->ExecuteOpenTranslateScript(
       bound_document_token_, BuildMethodCall("next", session_id),
       base::BindOnce(&PageSide::OnNextResult, weak_factory_.GetWeakPtr(),
@@ -362,6 +402,7 @@ void PageSide::PullNext() {
 
 void PageSide::OnStartResult(uint64_t session_id,
                              std::optional<base::Value> result) {
+  start_timer_.Stop();
   if (session_id != active_session_id_) {
     return;
   }
@@ -403,6 +444,7 @@ void PageSide::OnStartResult(uint64_t session_id,
 
 void PageSide::OnNextResult(uint64_t session_id,
                             std::optional<base::Value> result) {
+  next_timer_.Stop();
   if (session_id != active_session_id_) {
     return;
   }
@@ -508,6 +550,7 @@ void PageSide::OnNextResult(uint64_t session_id,
 void PageSide::OnApplyResult(uint64_t session_id,
                              size_t sent_count,
                              std::optional<base::Value> result) {
+  apply_timer_.Stop();
   if (session_id != active_session_id_) {
     return;
   }
@@ -542,8 +585,38 @@ void PageSide::OnApplyResult(uint64_t session_id,
   PullNext();
 }
 
+void PageSide::OnStartTimeout(uint64_t session_id) {
+  if (session_id != active_session_id_) {
+    return;
+  }
+  FailSession(session_id, mojom::TranslateErrorCode::kUnknown,
+              "Page did not respond to translation start.");
+}
+
+void PageSide::OnApplyTimeout(uint64_t session_id) {
+  if (session_id != active_session_id_) {
+    return;
+  }
+  FailSession(session_id, mojom::TranslateErrorCode::kUnknown,
+              "Page did not respond while applying translation.");
+}
+
+void PageSide::OnNextTimeout(uint64_t session_id) {
+  if (session_id != active_session_id_ || !next_in_flight_) {
+    return;
+  }
+  if (delegate_) {
+    delegate_->OnPageNextTimeout(session_id);
+  }
+}
+
 void PageSide::OnRemoteDisconnected() {
+  const uint64_t sid = active_session_id_;
   Reset();
+  if (sid != 0 && delegate_) {
+    delegate_->OnPageError(sid, mojom::TranslateErrorCode::kUnknown,
+                           "Page disconnected during translation.");
+  }
 }
 
 void PageSide::FailSession(uint64_t session_id,
@@ -551,6 +624,9 @@ void PageSide::FailSession(uint64_t session_id,
                            std::string detail) {
   active_session_id_ = 0;
   next_in_flight_ = false;
+  start_timer_.Stop();
+  apply_timer_.Stop();
+  next_timer_.Stop();
   if (delegate_) {
     delegate_->OnPageError(session_id, code, std::move(detail));
   }

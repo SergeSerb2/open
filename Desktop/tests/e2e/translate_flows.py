@@ -12,8 +12,16 @@ signed model server and an ephemeral Ed25519 key (no committed keys or models):
   8. old_list               - older manifest serial rejected while valid cached list stays active
   9. engine_crash           - single auto-retry recovers; repeated crash yields engine_crashed; next request works
  10. two_tabs               - concurrent translation across two tabs without cross-talk
- 11. private_window         - no persisted rules, private-<uuid> dir cleaned on close + crash leftover cleanup
- 12. no_server_address      - empty server config keeps feature hidden, command/menu disabled, zero requests
+ 11. private_window                 - no persisted rules, private-<uuid> dir cleaned on close + crash leftover cleanup
+ 12. no_server_address              - empty server config keeps feature hidden, command/menu disabled, zero requests
+ 13. stop_during_batch              - Show original mid-batch stops cleanly and restores original DOM
+ 14. tab_close_during_batch         - closing a tab mid-batch does not crash browser; next tab translates
+ 15. tab_close_during_download      - closing a tab mid-download does not crash browser; next tab downloads
+ 16. private_close_after_translate  - closing Private window right after translation (within 60s) keeps browser alive
+ 17. quit_after_translate           - quitting browser right after translation (within 60s) exits cleanly with code 0
+ 18. retry_after_failure            - retry and language change after failure revert first and leave translating
+ 19. back_after_translation         - Back from BFCache keeps translated state and Show original restores DOM
+ 20. no_request_before_bar          - real Chromium NetLog confirms zero CDN/Google requests before bar opens
 """
 
 from __future__ import annotations
@@ -248,6 +256,7 @@ class MockModelCdn:
         self.requests: list[dict[str, Any]] = []
         self.corrupt_signature = False
         self.corrupt_file_prefix: str | None = None
+        self.slow_model_chunk_delay_s = 0.0
         self.force_404_paths: set[str] = set()
         self._override_manifest: bytes | None = None
         self._override_sig: bytes | None = None
@@ -301,7 +310,19 @@ class MockModelCdn:
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                with cdn._lock:
+                    chunk_delay = cdn.slow_model_chunk_delay_s
+                try:
+                    if chunk_delay > 0.0 and rel.startswith("models/"):
+                        chunk_size = 262144
+                        for pos in range(0, len(data), chunk_size):
+                            self.wfile.write(data[pos : pos + chunk_size])
+                            self.wfile.flush()
+                            time.sleep(chunk_delay)
+                    else:
+                        self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
             def log_message(self, *args: Any) -> None:
                 pass
@@ -386,6 +407,7 @@ class TranslateFlows:
         with_cdn: bool = True,
         initial_serial: int = 1,
         pre_launch_setup: Any = None,
+        extra_switches: list[str] | None = None,
     ):
         fixtures = FixtureServer()
         pages = TranslateFixtureServer()
@@ -394,18 +416,44 @@ class TranslateFlows:
         extra_args = [*HEADLESS, *proxy.args]
         if cdn is not None:
             extra_args.extend(cdn.switches)
+        if extra_switches:
+            extra_args.extend(extra_switches)
         browser = OpenBackend(
             self.binary,
             extra_args=extra_args,
             fixture_origin=fixtures.origin,
             log_dir=self.out_dir / name,
         )
+        last_proc: list[Any] = [None]
+        orig_quit = browser.quit
+
+        def checked_quit(*args: Any, **kwargs: Any) -> None:
+            proc = browser._proc
+            last_proc[0] = proc
+            orig_quit(*args, **kwargs)
+            assert proc is not None and proc.returncode == 0, (
+                f"Browser exited with non-zero code {proc.returncode if proc else None}"
+            )
+
+        browser.quit = checked_quit  # type: ignore[method-assign]
         try:
             if pre_launch_setup is not None:
                 pre_launch_setup(browser.profile_dir)
             browser.launch()
             window, _, _ = bootstrap_start(browser, fixtures)
             yield browser, pages, window, cdn, proxy
+            # Every run must end with the browser alive or already exited with code 0.
+            if browser._proc is not None:
+                assert browser._proc.poll() is None, (
+                    f"Browser crashed during flow (returncode={browser._proc.returncode})"
+                )
+                hello = browser.call("hello")
+                assert "protocol" in hello, hello
+                browser.quit()
+            else:
+                assert last_proc[0] is not None and last_proc[0].returncode == 0, (
+                    f"Browser did not exit cleanly (returncode={getattr(last_proc[0], 'returncode', None)})"
+                )
         finally:
             browser.close()
             if cdn is not None:
@@ -1009,6 +1057,224 @@ class TranslateFlows:
                     raise AssertionError("Expected menu bar translate item to be hidden/disabled")
 
             self._assert_no_external_translate_hosts(proxy)
+
+    # 13. Stop (Show original) during an active batch
+    def check_stop_during_batch(self) -> None:
+        with self.session("stop_during_batch") as (browser, pages, window, _cdn, _proxy):
+            warm = self._open_page(browser, window, pages.url("/fr/rich"))
+            self._wait_state(browser, warm, lambda s: s["detected_lang"] == "fr", what="warm fr")
+            self._translate_tab_with_download(browser, warm)
+
+            tab = self._open_page(browser, window, pages.url("/fr/crash"))
+            self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="crash page fr")
+            before_first = self._eval(browser, tab, "document.querySelector('.piece').textContent")
+            browser.call("translate.action", tab=tab, action="show_bar")
+            self._wait_state(browser, tab, lambda s: s["can_translate"], what="plan ready")
+            browser.call("translate.action", tab=tab, action="translate")
+            self._wait_state(browser, tab, lambda s: s["state"] == "translating", what="translating active")
+
+            browser.call("translate.action", tab=tab, action="show_original")
+            self._wait_state(browser, tab, lambda s: s["state"] == "offered", what="stopped to offered")
+            after_first = self._eval(browser, tab, "document.querySelector('.piece').textContent")
+            assert after_first == before_first, (before_first, after_first)
+
+    # 14. Tab closed during an active batch (exercises cancel reentrancy + WebContentsDestroyed)
+    def check_tab_close_during_batch(self) -> None:
+        with self.session("tab_close_during_batch") as (browser, pages, window, _cdn, _proxy):
+            warm = self._open_page(browser, window, pages.url("/fr/rich"))
+            self._wait_state(browser, warm, lambda s: s["detected_lang"] == "fr", what="warm fr")
+            self._translate_tab_with_download(browser, warm)
+
+            tab = self._open_page(browser, window, pages.url("/fr/crash"))
+            self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="crash page fr")
+            browser.call("translate.action", tab=tab, action="show_bar")
+            self._wait_state(browser, tab, lambda s: s["can_translate"], what="plan ready")
+            browser.call("translate.action", tab=tab, action="translate")
+            self._wait_state(browser, tab, lambda s: s["state"] == "translating", what="translating active")
+
+            browser.call("tab.close", tab=tab)
+            # Browser must stay alive and translate a new tab cleanly.
+            next_tab = self._open_page(browser, window, pages.url("/fr/rich", host="alt.test"))
+            self._wait_state(browser, next_tab, lambda s: s["detected_lang"] == "fr", what="next tab fr")
+            self._translate_tab_with_download(browser, next_tab)
+
+    # 15. Tab closed during an active model download
+    def check_tab_close_during_download(self) -> None:
+        with self.session("tab_close_during_download") as (browser, pages, window, cdn, _proxy):
+            cdn.slow_model_chunk_delay_s = 0.08
+            tab = self._open_page(browser, window, pages.url("/fr/rich"))
+            self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="fr detection")
+            browser.call("translate.action", tab=tab, action="show_bar")
+            self._wait_state(browser, tab, lambda s: s["can_translate"], what="plan loaded")
+            browser.call("translate.action", tab=tab, action="translate")
+            self._wait_state(browser, tab, lambda s: s["state"] == "needs_download", what="needs download")
+            browser.call("translate.action", tab=tab, action="confirm_download")
+            self._wait_state(browser, tab, lambda s: s["state"] == "downloading", what="download active")
+
+            browser.call("tab.close", tab=tab)
+            cdn.slow_model_chunk_delay_s = 0.0
+            # Browser must stay alive and complete a subsequent download + translation.
+            next_tab = self._open_page(browser, window, pages.url("/fr/rich", host="alt.test"))
+            self._wait_state(browser, next_tab, lambda s: s["detected_lang"] == "fr", what="next tab fr")
+            self._translate_tab_with_download(browser, next_tab)
+
+    # 16. Private window closed right after translation (within 60s idle window)
+    def check_private_close_after_translate(self) -> None:
+        with self.session("private_close_after_translate") as (browser, pages, window, _cdn, _proxy):
+            before = {row["id"] for row in browser.call("window.list")}
+            browser.call("command.run", window=window, action="key_privatebrowsing")
+            private_win = wait_until(
+                lambda: {row["id"] for row in browser.call("window.list")} - before,
+                timeout=10.0,
+                what="Private window opened",
+            ).pop()
+
+            priv_tab = self._open_page(browser, private_win, pages.url("/fr/rich"))
+            self._wait_state(browser, priv_tab, lambda s: s["detected_lang"] == "fr", what="Private fr")
+            self._translate_tab_with_download(browser, priv_tab)
+
+            # Close immediately while engine WebContents is still live (well before 60s idle teardown).
+            browser.call("window.close", window=private_win)
+            translations_dir = browser.profile_dir / "Default" / "Translations"
+            wait_until(
+                lambda: not list(translations_dir.glob("private-*")),
+                timeout=15.0,
+                what="private-* folder removed on immediate Private close",
+            )
+            # Browser must remain alive and healthy.
+            reg_tab = self._open_page(browser, window, pages.url("/fr/rich", host="alt.test"))
+            self._wait_state(browser, reg_tab, lambda s: s["detected_lang"] == "fr", what="reg tab alive")
+
+    # 17. Browser quit right after translation (within 60s idle window -> clean exit code 0)
+    def check_quit_after_translate(self) -> None:
+        with self.session("quit_after_translate") as (browser, pages, window, _cdn, _proxy):
+            tab = self._open_page(browser, window, pages.url("/fr/rich"))
+            self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="fr detection")
+            self._translate_tab_with_download(browser, tab)
+            # Quit immediately while engine WebContents is still alive; checked_quit asserts returncode == 0.
+            browser.quit()
+
+    # 18. Retry and language change after a failure revert first and leave "translating"
+    def check_retry_after_failure(self) -> None:
+        with self.session("retry_after_failure") as (browser, pages, window, _cdn, _proxy):
+            warm = self._open_page(browser, window, pages.url("/fr/rich"))
+            self._wait_state(browser, warm, lambda s: s["detected_lang"] == "fr", what="warm fr")
+            self._translate_tab_with_download(browser, warm)
+
+            tab = self._open_page(browser, window, pages.url("/fr/crash"))
+            self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="crash page fr")
+            before_html = self._eval(browser, tab, "document.getElementById('long-article').outerHTML")
+            browser.call("translate.action", tab=tab, action="show_bar")
+            self._wait_state(browser, tab, lambda s: s["can_translate"], what="plan ready")
+            browser.call("translate.action", tab=tab, action="translate")
+
+            for attempt in range(2):
+                wait_until(
+                    lambda: browser.call("translate.crash_engine", window=window)["crashed"],
+                    timeout=15.0,
+                    interval=0.05,
+                    what=f"crash #{attempt + 1} for retry_after_failure",
+                )
+                time.sleep(0.15)
+            failed = self._wait_state(browser, tab, lambda s: s["state"] == "failed", what="failed state")
+            assert failed["error_code"] == "engine_crashed", failed
+
+            # Retry must revert any partial DOM and complete cleanly.
+            st_retry = browser.call("translate.action", tab=tab, action="retry")
+            assert st_retry["state"] != "failed", st_retry
+            self._wait_state(browser, tab, lambda s: s["state"] == "translated", what="recovered after retry", timeout=60.0)
+
+            # Revert and verify exact original HTML survived retry's pre-revert.
+            browser.call("translate.action", tab=tab, action="show_original")
+            self._wait_state(browser, tab, lambda s: s["state"] == "offered", what="reverted after retry")
+            assert self._eval(browser, tab, "document.getElementById('long-article').outerHTML") == before_html
+
+    # 19. Back from BFCache keeps translated state and Show original restores exact DOM
+    def check_back_after_translation(self) -> None:
+        with self.session("back_after_translation") as (browser, pages, window, _cdn, _proxy):
+            fr_url = pages.url("/fr/rich")
+            en_url = pages.url("/en/plain")
+            tab = self._open_page(browser, window, fr_url)
+            self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="fr detection")
+            before_html = self._eval(browser, tab, "document.getElementById('article').outerHTML")
+
+            self._translate_tab_with_download(browser, tab)
+            translated_lead = self._eval(browser, tab, "document.getElementById('lead').innerText")
+
+            # Navigate forward to another page (BFCache preserves /fr/rich), then navigate Back.
+            browser.call("tab.navigate", tab=tab, url=en_url)
+            browser.wait_for_load(tab, expected_url=en_url)
+            self._eval(browser, tab, "history.back(); true")
+            browser.wait_for_load(tab, expected_url=fr_url)
+
+            # Restored BFCache page is still translated and the bar reflects translated state.
+            st_back = self._wait_state(
+                browser,
+                tab,
+                lambda s: s["state"] == "translated",
+                what="translated state restored from BFCache",
+            )
+            assert st_back["state"] == "translated", st_back
+            assert self._eval(browser, tab, "document.getElementById('lead').innerText") == translated_lead
+
+            # Show original restores exact original DOM byte-for-byte.
+            browser.call("translate.action", tab=tab, action="show_original")
+            self._wait_state(browser, tab, lambda s: s["state"] == "offered", what="reverted after BFCache Back")
+            assert self._eval(browser, tab, "document.getElementById('article').outerHTML") == before_html
+
+    # 20. No server request before the bar opens (verified via Chromium NetLog in normal + Private windows)
+    def check_no_request_before_bar(self) -> None:
+        netlog_dir = Path(tempfile.mkdtemp(prefix="open-translate-netlog-"))
+        netlog_path = netlog_dir / "netlog.json"
+        try:
+            with self.session(
+                "no_request_before_bar",
+                extra_switches=[f"--log-net-log={netlog_path}"],
+            ) as (browser, pages, window, cdn, proxy):
+                cdn_port = cdn.port
+                # Normal window: load French page, wait for CLD3 offer, do NOT open bar.
+                reg_tab = self._open_page(browser, window, pages.url("/fr/rich"))
+                st_reg = self._wait_state(
+                    browser,
+                    reg_tab,
+                    lambda s: s["detected_lang"] == "fr" and s["state"] == "offered",
+                    what="normal window offered without opening bar",
+                )
+                assert st_reg["bar_open"] is False, st_reg
+
+                # Private window: load French page, wait for CLD3 offer, do NOT open bar.
+                before = {row["id"] for row in browser.call("window.list")}
+                browser.call("command.run", window=window, action="key_privatebrowsing")
+                private_win = wait_until(
+                    lambda: {row["id"] for row in browser.call("window.list")} - before,
+                    timeout=10.0,
+                    what="Private window opened",
+                ).pop()
+                priv_tab = self._open_page(browser, private_win, pages.url("/fr/rich", host="alt.test"))
+                st_priv = self._wait_state(
+                    browser,
+                    priv_tab,
+                    lambda s: s["detected_lang"] == "fr" and s["state"] == "offered",
+                    what="Private window offered without opening bar",
+                )
+                assert st_priv["is_private_window"] is True and st_priv["bar_open"] is False, st_priv
+
+                time.sleep(1.5)
+                assert cdn.snapshot_requests() == [], (
+                    f"Server contacted before bar opened: {cdn.snapshot_requests()}"
+                )
+                self._assert_no_external_translate_hosts(proxy)
+                browser.quit()
+
+            assert netlog_path.is_file(), f"Missing Chromium NetLog at {netlog_path}"
+            netlog_text = netlog_path.read_text(encoding="utf-8", errors="ignore")
+            assert f"127.0.0.1:{cdn_port}" not in netlog_text, (
+                f"NetLog recorded a request to model CDN 127.0.0.1:{cdn_port} before bar opened"
+            )
+            for host in GOOGLE_TRANSLATE_HOSTS:
+                assert host not in netlog_text, f"NetLog recorded request to {host}"
+        finally:
+            shutil.rmtree(netlog_dir, ignore_errors=True)
 
 
 def main() -> int:

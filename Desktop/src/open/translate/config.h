@@ -11,10 +11,12 @@ namespace open_desktop::translate {
 // Command-line overrides accepted ONLY when the automation socket is enabled.
 inline constexpr char kModelUrlSwitch[] = "open-translate-model-url";
 inline constexpr char kPublicKeySwitch[] = "open-translate-public-key";
+inline constexpr char kMinSerialSwitch[] = "open-translate-min-serial";
 
 struct TranslateConfig {
   GURL model_base_url;
   std::array<uint8_t, 32> manifest_public_key{};
+  uint64_t min_manifest_serial = 1;
   bool valid = false;
 };
 

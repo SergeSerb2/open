@@ -11,8 +11,10 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "content/public/browser/javascript_dialog_manager.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -45,7 +47,8 @@ void RegisterEngineBackend();
 class TranslateEngineHost : public EngineBackend,
                             public mojom::TranslateEngineHost,
                             public content::WebContentsObserver,
-                            public content::WebContentsDelegate {
+                            public content::WebContentsDelegate,
+                            public ProfileObserver {
  public:
   static std::unique_ptr<EngineBackend> Create(Profile* profile);
 
@@ -81,6 +84,9 @@ class TranslateEngineHost : public EngineBackend,
   // content::WebContentsObserver:
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
+
+  // ProfileObserver:
+  void OnProfileWillBeDestroyed(Profile* profile) override;
 
   // content::WebContentsDelegate:
   content::WebContents* OpenURLFromTab(
@@ -180,6 +186,8 @@ class TranslateEngineHost : public EngineBackend,
   void DestroyWebContents();
 
   raw_ptr<Profile> profile_;
+  bool profile_shutting_down_ = false;
+  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
   std::unique_ptr<content::WebContents> web_contents_;
   SilentDialogManager dialog_manager_;
   mojo::Remote<mojom::TranslateEngine> engine_remote_;

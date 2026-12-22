@@ -83,6 +83,7 @@ class TranslateController
       content::NavigationHandle* navigation_handle) override;
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override;
+  void WebContentsDestroyed() override;
 
   // translate::TranslateDriver::LanguageDetectionObserver:
   void OnTranslateDriverDestroyed(
@@ -100,6 +101,7 @@ class TranslateController
   void OnPageError(uint64_t session_id,
                    mojom::TranslateErrorCode code,
                    std::string detail) override;
+  void OnPageNextTimeout(uint64_t session_id) override;
 
   // mojom::TranslateBarHandler:
   void Observe(mojo::PendingRemote<mojom::TranslateBarPage> page) override;
@@ -132,6 +134,9 @@ class TranslateController
   std::string CurrentPageHost() const;
   void ObserveTranslateDriver();
   void ResetForNavigation();
+  void RestoreFromBackForwardCache();
+  void SyncDocumentState();
+  void RevertIfNeeded();
   void CancelActiveWork();
   void RequestPlan(bool auto_proceed, bool user_initiated);
   void OnPairPlanned(uint64_t plan_token,
@@ -173,10 +178,12 @@ class TranslateController
   uint64_t downloaded_bytes_ = 0;
   float download_progress_ = 0.0f;
 
+  uint64_t next_session_id_ = 0;
   uint64_t session_id_ = 0;
   uint32_t translated_pieces_ = 0;
   uint32_t total_pieces_ = 0;
   bool bar_open_ = false;
+  bool has_applied_translations_ = false;
 
   std::map<uint64_t, PendingSubBatch> in_flight_requests_;
 

@@ -231,6 +231,7 @@ function translateSingleLeg(
 }
 
 function unloadAll(): void {
+  stderrLog.length = 0;
   for (const model of loadedModels.values()) {
     model.delete();
   }
@@ -256,6 +257,9 @@ scope.onmessage = async (ev: MessageEvent) => {
     htmlMode?: boolean;
   };
   const id = data.id;
+  // Clear buffered WASM output before every command so an error from one batch
+  // never exposes text or diagnostics from a prior site.
+  stderrLog.length = 0;
   try {
     if (data.cmd === 'init') {
       if (!data.wasmBinary) {
@@ -288,6 +292,7 @@ scope.onmessage = async (ev: MessageEvent) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const tail = stderrLog.slice(-10).join('\n');
+    stderrLog.length = 0;
     scope.postMessage(
         {id, ok: false, error: tail ? `${msg}\n${tail}` : msg});
   }
