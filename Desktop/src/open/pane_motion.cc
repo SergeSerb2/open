@@ -76,7 +76,9 @@ void CopySurfaces(const ui::Layer* layer,
     CopySurfaces(child, top, copies);
 }
 
+// The motion moves layers only. Layout keeps the pages at their final size.
 void EnsureLayer(views::View* view) {
+  view->SetProperty(views::kLayerTransformIsVisualOnlyKey, true);
   if (view->layer())
     return;
   view->SetPaintToLayer();
