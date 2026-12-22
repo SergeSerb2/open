@@ -283,7 +283,7 @@ class Flows:
             try:
                 self.fixtures.ext_query({**request, "id": preview_id})
             except RuntimeError as exc:
-                assert "attached Glance preview" in str(exc), exc
+                assert "attached Peek" in str(exc), exc
             else:
                 raise AssertionError(f"extension modified a preview: {request}")
         assert child not in [t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))]

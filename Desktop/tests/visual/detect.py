@@ -372,7 +372,9 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
     if peek:
         part = np.array([covered(clip, small[n], peek) for n in range(a, z + 1)])
         if abs(part[-1] - part[0]) < 0.3:
-            return out | {"note": "the Peek did not open or close"}
+            out["note"] = "the Peek did not open or close"
+            peek = None
+    if peek:
         part = (part - part[0]) / (part[-1] - part[0])
         out |= movement(found, "plate" if "grows" in expect else "snap", a, (part > 0.1) & (part < 0.9), part >= 0.9, counts)
         back = np.maximum.accumulate(part) - part
@@ -394,7 +396,8 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         for e in out["events"]:
             e["passing"] = e["kind"] == "flicker" or (e["kind"] == "flash" and e["until"] - e["frame"] < 2)
     sure = [e for e in out["events"] if not e.get("passing")]
-    out["verdict"] = "FAIL" if sure else "PASS" if out["longest_gap_refreshes"] <= 2 and not found else "INCONCLUSIVE"
+    out["verdict"] = ("FAIL" if sure else "INCONCLUSIVE" if found or "note" in out or out["longest_gap_refreshes"] > 2
+                      else "PASS")
     return out
 
 

@@ -51,3 +51,23 @@
      open_desktop::OpenTabData::From(preview).Detach();
    }
    const auto old_split = tab_to_remove->GetSplit();
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -1519,7 +1519,7 @@
+     return RespondNow(Error("Cannot update a locked tab."));
+   }
+   if (open_tab.parent()) {
+-    return RespondNow(Error("Cannot update an attached Glance preview."));
++    return RespondNow(Error("Cannot update an attached Peek."));
+   }
+ #endif
+   if (!UpdateActiveTab(*params, *window->profile(),
+@@ -1959,7 +1959,7 @@
+       return false;
+     }
+     if (data.parent()) {
+-      *error = "Cannot move an attached Glance preview.";
++      *error = "Cannot move an attached Peek.";
+       return false;
+     }
+   }

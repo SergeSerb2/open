@@ -284,7 +284,7 @@ class Flows:
 
     def badges(self):
         return self.call("page.eval", target={"surface": "sidebar", "window": self.window}, js=
-                         "[...document.querySelectorAll('.tab-peek')].map(e => e.closest('[data-id]').dataset.id)")
+                         "[...document.querySelectorAll('[data-open=tab-peek]')].map(e => e.closest('[data-id]').dataset.id)")
 
     def check_badge(self):
         tab = self.source()
