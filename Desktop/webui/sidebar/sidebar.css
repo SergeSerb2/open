@@ -1124,15 +1124,6 @@ svg[filled] {
   }
 }
 
-[data-open='store-accept'] {
-  padding: 4px 10px;
-  border-radius: var(--open-radius-button);
-  background: var(--open-hover-bg);
-  font-weight: 500;
-
-  &:hover { background: var(--open-active-bg); }
-}
-
 /* ==========================================================================
    Footer (#zen-sidebar-foot-buttons, vertical-tabs.css:478-502, 604-609)
    and Space switcher (#zen-workspaces-button, zen-workspaces.css:9-159)

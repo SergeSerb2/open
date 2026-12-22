@@ -342,8 +342,16 @@ void ActivateInWindow(BrowserWindowInterface* window,
       from->ActivateTab(exchange->GetHandle());
       source_spaces.DiscardUnusedBlank(source);
     }
-    if (shared)
+    if (shared) {
       ApplyOrder(window, WindowSpaces::From(window).Order(window));
+    } else if (auto* store = SidebarStore::For(source->GetProfile())) {
+      if (source_spaces.Shares(source)) {
+        for (auto* pane : panes)
+          store->PinChanged(source, OpenTabData::Id(pane), false);
+      } else if (exchange && WindowSpaces::From(window).Shares(window)) {
+        store->PinChanged(window, OpenTabData::Id(exchange), false);
+      }
+    }
   }
   WindowSpaces::From(window).ClearPlaceholder(window);
   ActivateTab(tab);

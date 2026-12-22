@@ -1068,51 +1068,45 @@ ExtraData WindowSpaces::Serialize(BrowserWindowInterface* window) const {
     state.Set("folders", WriteFolders(folders_));
     state.Set("order", std::move(order));
   }
-  return WriteWindowRecord(state);
+  return WriteRecord(kWindowKey, state);
 }
 
 void WindowSpaces::Restore(BrowserWindowInterface* window,
                            const ExtraData& extra_data) {
   const auto record = ReadWindowRecord(extra_data);
   if (!record.has_value()) {
-    LOG_IF(ERROR, record.error() == NoRecord::kMalformed)
-        << "Ignoring the damaged session record of a window";
+    if (record.error() == NoRecord::kMalformed) {
+      LOG(ERROR) << "Keeping a damaged window separate from the shared sidebar";
+      synced_ = false;
+      // Initialize() may already have copied the shared sidebar.
+      spaces_ = {{base::Uuid::GenerateRandomV4().AsLowercaseString(), "Space",
+                  std::nullopt, "", ""}};
+      active_ = spaces_.front().id;
+      folders_.clear();
+    }
     return;
   }
   const auto& state = *record;
-  // Sessions predating window sync contain only normal synced windows.
-  synced_ = state.FindBool("synced").value_or(true);
+  synced_ = *state.FindBool("synced");
   const auto* spaces = state.FindList("spaces");
   const auto* store =
       Shares(window) ? SidebarStore::For(window->GetProfile()) : nullptr;
   if (spaces && (!store || !store->document())) {
     spaces_ = ReadSpaces(window->GetProfile(), *spaces);
-    const auto* folders = state.FindList("folders");
-    folders_ = folders ? ReadFolders(*folders) : std::vector<Folder>();
-    if (const auto* order = state.FindList("order")) {
-      auto& ids = Order(window);
-      ids.clear();
-      for (const auto& id : *order)
-        ids.push_back(id.GetString());
-    }
+    folders_ = ReadFolders(*state.FindList("folders"));
+    auto& ids = Order(window);
+    ids.clear();
+    for (const auto& id : *state.FindList("order"))
+      ids.push_back(id.GetString());
   }
   if (const auto* active = state.FindString("active"); Find(*active))
     active_ = *active;
   else if (!Find(active_))
     active_ = spaces_.front().id;
-  // Sessions predating the sidebar store keep the last tab with its Space.
   const auto* last = state.FindDict("last");
   for (auto& space : spaces_) {
-    if (const auto* id = last ? last->FindString(space.id) : nullptr)
+    if (const auto* id = last->FindString(space.id))
       space.last_tab = *id;
-  }
-  if (!last && spaces) {
-    for (const auto& value : *spaces) {
-      const auto& row = value.GetDict();
-      const auto* id = row.FindString("last");
-      if (auto* space = Find(*row.FindString("id")); space && id)
-        space->last_tab = *id;
-    }
   }
   empty_selection_ = state.FindBool("empty_selection").value_or(false);
   restoring_blank_ =
@@ -1130,7 +1124,8 @@ void WindowSpaces::BeginRestore(BrowserWindowInterface* window,
 
 bool WindowSpaces::Synced(const ExtraData& extra_data) {
   const auto state = ReadWindowRecord(extra_data);
-  return !state.has_value() || state->FindBool("synced").value_or(true);
+  return state.has_value() ? *state->FindBool("synced")
+                           : state.error() == NoRecord::kAbsent;
 }
 
 void WindowSpaces::Reopen(BrowserWindowInterface* window,
@@ -1172,7 +1167,7 @@ void WindowSpaces::Save(BrowserWindowInterface* window) {
   if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
           window->GetProfile())) {
     for (const auto& [key, piece] : Serialize(window))
-      service->AddWindowExtraData(window->GetSessionID(), key, piece);
+      service->AddWindowExtraData(window->GetSessionID(), key.c_str(), piece);
   }
   if (Shares(window))
     SidebarStore::For(window->GetProfile())->Changed();
@@ -1374,9 +1369,7 @@ OpenTabData::OpenTabData(tabs::TabInterface& tab)
   } else {
     const auto& data = static_cast<RestoredTab*>(restored.get())->data;
     id_ = base::Uuid::ParseLowercase(*data.FindString("id"));
-    // P2 stored just the UUID.
-    if (const auto* space = data.FindString("space"))
-      space_ = *space;
+    space_ = *data.FindString("space");
     // A pin stays with a deleted container until the user decides. A normal
     // tab only comes from a closed tab or an old session.
     if (const auto* container = data.FindString("container");
@@ -1515,8 +1508,8 @@ bool OpenTabData::LeavesNoHistory(content::WebContents* contents) {
 }
 
 void OpenTabData::StageRestore(content::WebContents* contents,
-                               const std::string& data) {
-  if (auto row = ReadTabRecord({{kTabKey, data}}); row.has_value()) {
+                               const ExtraData& data) {
+  if (auto row = ReadTabRecord(data); row.has_value()) {
     contents->SetUserData(kTabKey,
                           std::make_unique<RestoredTab>(*std::move(row)));
   } else if (row.error() == NoRecord::kMalformed) {
@@ -1526,8 +1519,8 @@ void OpenTabData::StageRestore(content::WebContents* contents,
 
 std::optional<std::string> OpenTabData::RestoredContainer(
     Profile* profile,
-    const std::string& data) {
-  const auto row = ReadTabRecord({{kTabKey, data}});
+    const ExtraData& data) {
+  const auto row = ReadTabRecord(data);
   if (!row.has_value()) {
     return row.error() == NoRecord::kAbsent ? std::make_optional<std::string>()
                                             : std::nullopt;
@@ -1552,14 +1545,13 @@ bool OpenTabData::IsOpen(const Profile* profile, const ExtraData& extra_data) {
   return row.has_value() && Find(profile, *row->FindString("id"));
 }
 
-std::string OpenTabData::Serialize(content::WebContents* contents,
-                                   bool closed) {
+ExtraData OpenTabData::Serialize(content::WebContents* contents, bool closed) {
   auto* tab = tabs::TabInterface::GetFromContents(contents);
   const auto& data = From(tab);
   // Shutdown can snapshot the window before its tabs close. A preview
   // has no independent session identity until it is promoted.
   if (data.parent_ || data.lock_tab_) {
-    return kPreview;
+    return {{kTabKey, kPreview}};
   }
   auto* window = tab->GetBrowserWindowInterface();
   if (!closed && data.kind_ != TabKind::kNormal &&
@@ -1570,12 +1562,22 @@ std::string OpenTabData::Serialize(content::WebContents* contents,
                    .Set("space", data.space_);
     if (!data.container_.empty())
       row.Set("container", data.container_);
-    return base::WriteJson(row).value();
+    return WriteRecord(kTabKey, row);
   }
   auto row = data.Record();
   if (!closed && data.kind_ == TabKind::kNormal)
     row.Set("used", data.last_used_.InSecondsFSinceUnixEpoch());
-  return base::WriteJson(row).value();
+  return WriteRecord(kTabKey, row);
+}
+
+static void SaveSession(tabs::TabInterface* tab) {
+  auto* window = tab->GetBrowserWindowInterface();
+  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
+          window->GetProfile())) {
+    const auto id = sessions::SessionTabHelper::IdForTab(tab->GetContents());
+    for (const auto& [key, piece] : OpenTabData::Serialize(tab->GetContents()))
+      service->AddTabExtraData(window->GetSessionID(), id, key.c_str(), piece);
+  }
 }
 
 void OpenTabData::Use(tabs::TabInterface* tab) {
@@ -1587,14 +1589,7 @@ void OpenTabData::Use(tabs::TabInterface* tab) {
   if (!save || kind_ != TabKind::kNormal)
     return;
   // Only the session file reads this. The sidebar did not change.
-  auto* window = tab->GetBrowserWindowInterface();
-  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
-          window->GetProfile())) {
-    service->AddTabExtraData(
-        window->GetSessionID(),
-        sessions::SessionTabHelper::IdForTab(tab->GetContents()), kTabKey,
-        Serialize(tab->GetContents()));
-  }
+  SaveSession(tab);
 }
 
 base::DictValue OpenTabData::Record() const {
@@ -1715,13 +1710,7 @@ bool OpenTabData::pending_restore() const {
 
 void OpenTabData::Save(tabs::TabInterface* tab) {
   auto* window = tab->GetBrowserWindowInterface();
-  if (auto* service = SessionServiceFactory::GetForProfileIfExisting(
-          window->GetProfile())) {
-    service->AddTabExtraData(
-        window->GetSessionID(),
-        sessions::SessionTabHelper::IdForTab(tab->GetContents()), kTabKey,
-        Serialize(tab->GetContents()));
-  }
+  SaveSession(tab);
   auto& spaces = WindowSpaces::From(window);
   if (tab->IsActivated() && kind_ != TabKind::kEssential) {
     spaces.Selected(tab);
@@ -1787,7 +1776,8 @@ void OpenTabData::LeaveContainer(tabs::TabInterface* tab) {
 }
 
 void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
-  const auto& spaces = WindowSpaces::From(tab->GetBrowserWindowInterface());
+  auto* window = tab->GetBrowserWindowInterface();
+  auto& spaces = WindowSpaces::From(window);
   if (lock_tab_ || Locked(spaces) ||
       (kind_ == TabKind::kEssential && spaces.Locked(spaces.active())) ||
       kind == kind_) {
@@ -1800,18 +1790,20 @@ void OpenTabData::SetKind(tabs::TabInterface* tab, TabKind kind) {
     pinned_entry_->set_virtual_url(url);
     pinned_entry_->set_title(tab->GetTitle());
   }
-  if (kind == TabKind::kNormal) {
+  if (spaces.Shares(window))
+    SidebarStore::For(profile_)->PinChanged(window, Id(tab),
+                                             kind != TabKind::kNormal);
+  if (kind == TabKind::kNormal)
     pinned_entry_.reset();
-  }
   if (kind != TabKind::kPinned && folder_) {
-    WindowSpaces::From(tab->GetBrowserWindowInterface()).ForgetRevealedTab(tab);
+    spaces.ForgetRevealedTab(tab);
     LeaveLiveFolder(tab);
     folder_.reset();
   }
   if (kind == TabKind::kEssential) {
     space_.clear();
   } else if (kind_ == TabKind::kEssential) {
-    space_ = WindowSpaces::From(tab->GetBrowserWindowInterface()).active();
+    space_ = spaces.active();
   }
   kind_ = kind;
   // Its days as a pin do not count against it.

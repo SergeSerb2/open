@@ -78,7 +78,8 @@ tabs::TabInterface* InsertRecord(Window* window,
                                  std::unique_ptr<content::WebContents> contents,
                                  const Dict& record) {
   const bool pin = record.contains("pin");
-  OpenTabData::StageRestore(contents.get(), base::WriteJson(record).value());
+  OpenTabData::StageRestore(
+      contents.get(), {{kTabKey, base::WriteJson(record).value()}});
   auto* strip = window->GetTabStripModel();
   int index = strip->InsertWebContentsAt(strip->count(), std::move(contents),
                                          pin ? ADD_PINNED : ADD_NONE);

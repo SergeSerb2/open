@@ -60,9 +60,8 @@
        std::make_unique<ChromeBrowserMainExtraPartsPerformanceManager>());
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2318,6 +2318,7 @@
+@@ -2318,5 +2318,6 @@
    RegisterSessionServiceLogProfilePrefs(registry);
-   registry->RegisterDictionaryPref("open.folders");
    registry->RegisterDictionaryPref("open.containers");
 +  registry->RegisterDictionaryPref("open.agents");
    registry->RegisterBooleanPref("open.strip_on_share", true);

@@ -979,7 +979,8 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       if (!container.empty()) {
         staged.Set("container", container);
       }
-      OpenTabData::StageRestore(contents.get(), base::WriteJson(staged).value());
+      OpenTabData::StageRestore(
+          contents.get(), {{kTabKey, base::WriteJson(staged).value()}});
 
       auto tab_model =
           std::make_unique<tabs::TabModel>(std::move(contents), strip);

@@ -1,13 +1,3 @@
---- a/chrome/browser/prefs/browser_prefs.cc
-+++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -2316,6 +2316,7 @@
- 
- #if BUILDFLAG(ENABLE_SESSION_SERVICE)
-   RegisterSessionServiceLogProfilePrefs(registry);
-+  registry->RegisterDictionaryPref("open.folders");
-   SessionDataService::RegisterProfilePrefs(registry);
- #endif
- 
 --- a/chrome/browser/sessions/session_restore.cc
 +++ b/chrome/browser/sessions/session_restore.cc
 @@ -962,6 +962,7 @@
