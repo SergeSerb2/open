@@ -206,11 +206,12 @@ constexpr Label kSections[] = {{"space-routing", "Space Routing"},
                                {"archive", "Archive"},
                                {"history", "History"}};
 constexpr Label kPanes[] = {
-    {"general", "General"},   {"appearance", "Appearance"},
-    {"tabs", "Tabs"},         {"containers", "Containers"},
-    {"links", "Links"},       {"search", "Search"},
-    {"language", "Language"}, {"shortcuts", "Shortcuts"},
-    {"agents", "Agents"},     {"advanced", "Advanced"}};
+    {"general", "General"},           {"appearance", "Appearance"},
+    {"tabs", "Tabs"},                 {"containers", "Containers"},
+    {"links", "Links"},               {"search", "Search"},
+    {"integrations", "Integrations"}, {"language", "Language"},
+    {"shortcuts", "Shortcuts"},       {"agents", "Agents"},
+    {"advanced", "Advanced"}};
 // A copy of what `layer` shows, without the part in `skipped`.
 std::unique_ptr<ui::Layer> CopyLayers(ui::Layer* layer,
                                       const ui::Layer* skipped) {
@@ -305,10 +306,6 @@ constexpr Setting kSettings[] = {
      "open.spaces.separate_essentials"},
     {"tabs", "wrap-around", "Wrap around when switching Spaces",
      "open.spaces.wrap_around"},
-    {"tabs", "integrations", "Enable sidebar integrations",
-     "open.integrations.enabled"},
-    {"tabs", "integrations-calendar", "Google Calendar integration",
-     "open.integrations.google_calendar.enabled"},
     {"containers", "containers", "Manage Containers"},
     {"links", "little-external", "Open external links in Little Open"},
     {"links", "peek-other-sites", "Open links to other sites in Peek",
@@ -324,6 +321,10 @@ constexpr Setting kSettings[] = {
     {"search", "site-search", "Search a site with Tab",
      "open.urlbar.site_search"},
     {"search", "search", "Manage search engines"},
+    {"integrations", "integrations-calendar", "Google Calendar",
+     "open.integrations.google_calendar.enabled"},
+    {"integrations", "integrations-github", "GitHub",
+     "open.integrations.github.enabled"},
     {"language", "app-language", "Display language"},
     {"language", "languages", "Preferred languages"},
     {"language", "spellcheck", "Check for spelling errors",
@@ -866,6 +867,7 @@ Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     watch(spellcheck::prefs::kSpellCheckBlocklistedDictionaries);
     watch("open.device_sync.normal_tabs");
     watch("open.pinned.close_behavior");
+    watch("open.integrations.enabled");
     watch(universal_optout::prefs::kUniversalOptOutEnabled);
     if (auto* local = g_browser_process->local_state()) {
       local_changes_.Init(local);
@@ -1933,10 +1935,14 @@ std::string Panel::BuildSettingsPayload() const {
   p.Set("wrap_around", prefs()->GetBoolean("open.spaces.wrap_around"));
   p.Set("pinned_close_behavior",
         prefs()->GetString("open.pinned.close_behavior"));
-  p.Set("integrations_enabled",
-        prefs()->GetBoolean("open.integrations.enabled"));
+  const bool integrations_enabled =
+      prefs()->GetBoolean("open.integrations.enabled");
+  p.Set("integrations_enabled", integrations_enabled);
   p.Set("calendar_enabled",
-        prefs()->GetBoolean("open.integrations.google_calendar.enabled"));
+        integrations_enabled &&
+            prefs()->GetBoolean("open.integrations.google_calendar.enabled"));
+  p.Set("github_enabled",
+        prefs()->GetBoolean("open.integrations.github.enabled"));
   p.Set("default_external_route",
         space_routing::LoadRules(profile_).default_external);
   auto little_sc = FindEffectiveShortcut(profile_, "new-little-window");
@@ -2327,8 +2333,17 @@ mojom::PanelModelPtr Panel::Model() {
                               : prefs();
       if (owner_prefs != prefs() && prefs()->GetBoolean(kRecommended))
         continue;
-      add(row.id, row.label, row.pref ? "toggle" : "link",
-          row.pref && owner_prefs->GetBoolean(row.pref));
+      const bool selected =
+          std::string_view(row.id) == "integrations-calendar"
+              ? prefs()->GetBoolean("open.integrations.enabled") &&
+                    prefs()->GetBoolean(row.pref)
+              : (row.pref && owner_prefs->GetBoolean(row.pref));
+      auto text = base::ToLowerASCII(std::string(row.label) + " " + row.pane);
+      if (std::ranges::all_of(
+              tokens, [&](const auto& token) { return text.contains(token); }))
+        model->items.push_back(Item::New(row.id, row.label,
+                                         row.pref ? "toggle" : "link",
+                                         selected));
     }
     if (tokens.empty() && section_ == "shortcuts") {
       base::flat_set<std::string_view> seen;
@@ -3472,8 +3487,18 @@ void Panel::HandleSettingsCommand(const std::string& action,
     } else if (*key == "integrations_enabled" && val->is_bool()) {
       prefs()->SetBoolean("open.integrations.enabled", val->GetBool());
     } else if (*key == "calendar_enabled" && val->is_bool()) {
-      prefs()->SetBoolean("open.integrations.google_calendar.enabled",
-                          val->GetBool());
+      const bool enable = val->GetBool();
+      prefs()->SetBoolean("open.integrations.google_calendar.enabled", enable);
+      if (enable) {
+        prefs()->SetBoolean("open.integrations.enabled", true);
+        prefs()->SetBoolean("open.integrations.google_calendar.prompted", true);
+      }
+    } else if (*key == "github_enabled" && val->is_bool()) {
+      const bool enable = val->GetBool();
+      prefs()->SetBoolean("open.integrations.github.enabled", enable);
+      if (enable) {
+        prefs()->SetBoolean("open.integrations.github.prompted", true);
+      }
     } else if (*key == "default_external_route" && val->is_string()) {
       auto cfg = space_routing::LoadRules(profile_);
       space_routing::SaveRules(profile_, std::move(cfg.rules), val->GetString());
@@ -4344,6 +4369,23 @@ void Panel::Activate(const std::string& id) {
               prefs::kHardwareAccelerationModeEnabled,
               !local->GetBoolean(prefs::kHardwareAccelerationModeEnabled));
           Update();
+        }
+      } else if (id == "integrations-calendar") {
+        const bool next =
+            !(prefs()->GetBoolean("open.integrations.enabled") &&
+              prefs()->GetBoolean("open.integrations.google_calendar.enabled"));
+        prefs()->SetBoolean("open.integrations.google_calendar.enabled", next);
+        if (next) {
+          prefs()->SetBoolean("open.integrations.enabled", true);
+          prefs()->SetBoolean("open.integrations.google_calendar.prompted",
+                              true);
+        }
+      } else if (id == "integrations-github") {
+        const bool next =
+            !prefs()->GetBoolean("open.integrations.github.enabled");
+        prefs()->SetBoolean("open.integrations.github.enabled", next);
+        if (next) {
+          prefs()->SetBoolean("open.integrations.github.prompted", true);
         }
       } else {
         for (const auto& row : kSettings) {

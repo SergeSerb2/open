@@ -19,8 +19,8 @@ const allowFileDialogs = query.get('file_dialogs') !== '0';
 const PANES = [
   ['general', 'General'], ['appearance', 'Appearance'], ['tabs', 'Tabs'],
   ['containers', 'Containers'], ['links', 'Links'], ['search', 'Search'],
-  ['language', 'Language'], ['shortcuts', 'Shortcuts'], ['agents', 'Agents'],
-  ['advanced', 'Advanced'],
+  ['integrations', 'Integrations'], ['language', 'Language'],
+  ['shortcuts', 'Shortcuts'], ['agents', 'Agents'], ['advanced', 'Advanced'],
 ];
 
 const AVAILABLE = [
@@ -78,8 +78,9 @@ const state = globalThis.state = {
     separate_essentials: false,
     wrap_around: false,
     pinned_close_behavior: 'reset-unload-switch',
-    integrations_enabled: true,
+    integrations_enabled: false,
     calendar_enabled: false,
+    github_enabled: false,
     default_external_route: 's1',
     little_shortcut: '',
     glance_modifier: 'alt',

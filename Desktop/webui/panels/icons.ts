@@ -157,6 +157,12 @@ export function svgIcon(
       add('path', {d: 'M10.5 6.5l1.8-1.8a2.8 2.8 0 0 1 4 4l-1.8 1.8'});
       add('path', {d: 'M9.5 13.5l-1.8 1.8a2.8 2.8 0 0 1-4-4l1.8-1.8'});
       break;
+    case 'integrations':
+      add('rect', {x: '3', y: '3.5', width: '5.5', height: '5.5', rx: '1.4'});
+      add('rect', {x: '11.5', y: '11', width: '5.5', height: '5.5', rx: '1.4'});
+      add('path', {d: 'M8.5 6.2h2.5a2 2 0 0 1 2 2V11'});
+      add('path', {d: 'M11.5 13.8H9a2 2 0 0 1-2-2V9'});
+      break;
     case 'language':
       add('circle', {cx: '10', cy: '10', r: '7'});
       add('path', {d: 'M3.2 10h13.6M10 3a10 10 0 0 1 0 14M10 3a10 10 0 0 0 0 14'});
