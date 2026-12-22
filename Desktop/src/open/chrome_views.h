@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "base/callback_list.h"
+#include "build/build_config.h"
 #include "open/content_card.h"
 #include "open/space_theme.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -23,6 +24,7 @@ class WebContents;
 namespace views {
 class Background;
 class View;
+class Widget;
 }  // namespace views
 
 namespace open_desktop {
@@ -48,6 +50,9 @@ SkColor QuietInkColor(bool dark);
 SkColor FrameColor(BrowserWindowInterface* window, bool dark);
 base::CallbackListSubscription ObserveFrameColor(BrowserWindowInterface* window,
                                                  base::RepeatingClosure changed);
+#if BUILDFLAG(IS_MAC)
+void SetWindowFrameColor(views::Widget* widget, SkColor color);
+#endif
 SkColor UrlbarPillColor(BrowserWindowInterface* window,
                         bool dark,
                         bool hovered);

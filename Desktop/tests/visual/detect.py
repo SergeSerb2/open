@@ -12,7 +12,7 @@ A clip fails on:
   edge-slip a split divider drag displaces or clips the fixed outer page border
   lag      the page's edge trails the window's edge by more than 8 points
   band     the settled page ends more than 8 points inside the pane it belongs to
-  white    a blank white area in a growing Peek on the colored fixture
+  white    a white area in a growing Peek or a white strip during Mac window growth
   plate    a Peek covers its whole rectangle without growing to it
   backdrop the page behind a closing Peek returns to full contrast in one step
   late-row the split panes finish before the sidebar changes its rows
@@ -299,6 +299,29 @@ def judge_step(clip, step, end, counts, times, small, lines, places, settled, ev
         "blind_ms": round(float(gaps.max() - 1) * 1000 / clip.index["refresh_hz"], 1),
     }
     found = [e for e in events if inside[0] <= e["frame"] <= z]
+
+    if clip.steps["journey"] == "window-growth":
+        # A single tile wide strip along either edge is enough. The new tab
+        # itself can be white, so only judge its surrounding window frame.
+        strip = None
+        for n in range(first, last + 1):
+            white = cv2.inRange(small[n], (251, 251, 251), (255, 255, 255))
+            if step["name"] == "new-window":
+                x, y, w, h = clip.steps["window"]
+                left, top = clip.index["region"][:2]
+                right = (x + w - left - 6) * clip.scale // TILE
+                bottom = (y + h - top - 6) * clip.scale // TILE
+                white[:bottom, :right] = 0
+            length = 120 * clip.scale // TILE
+            if not any(cv2.erode(white, np.ones(shape, np.uint8), borderValue=0).any()
+                       for shape in ((1, length), (length, 1))):
+                strip = None
+                continue
+            if strip is None:
+                strip = {"kind": "white", "frame": n}
+                found.append(strip)
+            strip["until"] = n
+            strip["ms"] = round((times[min(n + 1, z)] - times[strip["frame"]]) / 1e6, 1)
 
     if "grows" in expect:
         # A moving rectangle can escape the stationary flash test. Neither the

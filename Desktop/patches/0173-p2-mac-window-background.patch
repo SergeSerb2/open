@@ -1,0 +1,13 @@
+--- a/chrome/browser/ui/views/frame/multi_contents_background_view.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_background_view.cc
+@@ -65,6 +65,10 @@ void MultiContentsBackgroundView::UpdateSolidLayerColor() {
+   const SkColor color = open_desktop::FrameColor(
+       window, open_desktop::IsDarkTheme(this));
+   layer()->AsSolidColor()->SetColor(SkColor4f::FromColor(color));
++#if BUILDFLAG(IS_MAC)
++  if (browser_view_->GetIsNormalType())
++    open_desktop::SetWindowFrameColor(GetWidget(), color);
++#endif
+ }
+
+ BEGIN_METADATA(MultiContentsBackgroundView)
