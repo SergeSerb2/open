@@ -1,4 +1,5 @@
 #include "open/pane_motion.h"
+#include "open/content_card.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,7 +48,6 @@ constexpr auto kReducedFade = base::Milliseconds(100);
 // A layout that comes later than this belongs to a different change.
 constexpr auto kCaptureLife = base::Milliseconds(100);
 constexpr auto kLoadingDelay = base::Milliseconds(150);
-constexpr float kCardRadius = 5.f;
 constexpr int kShadowReach = 24;
 // The source page behind a Peek.
 constexpr float kBackdropScale = .97f;
@@ -153,9 +153,9 @@ class PaneMotion::Shadow : public views::View {
                           SkColorSetARGB(0x3d, 0x00, 0x00, 0x00))}));
     canvas->Save();
     canvas->sk_canvas()->clipRRect(
-        static_cast<SkRRect>(gfx::RRectF(card, kCardRadius)),
+        static_cast<SkRRect>(gfx::RRectF(card, kContentCardRadius)),
         SkClipOp::kDifference, true);
-    canvas->DrawRoundRect(card, kCardRadius, flags);
+    canvas->DrawRoundRect(card, kContentCardRadius, flags);
     canvas->Restore();
   }
 };
@@ -174,7 +174,7 @@ class PaneMotion::Plate : public views::View,
     SetCanProcessEventsWithinSubtree(false);
     SetPaintToLayer(ui::LAYER_NOT_DRAWN);
     layer()->SetFillsBoundsOpaquely(false);
-    layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kCardRadius));
+    layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kContentCardRadius));
     SetLayoutManager(std::make_unique<views::FillLayout>());
     cover_ = AddChildView(std::make_unique<views::View>());
     cover_->SetPaintToLayer();
@@ -684,7 +684,7 @@ PaneMotion::Item& PaneMotion::Add(views::View* view, Look from, Look to) {
 
 views::View* PaneMotion::AddGhost(Seen& seen, bool above) {
   auto ghost = std::make_unique<Ghost>(std::move(seen.picture));
-  ghost->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kCardRadius));
+  ghost->layer()->SetRoundedCornerRadius(gfx::RoundedCornersF(kContentCardRadius));
   size_t index = contents_->children().size();
   if (!above) {
     for (const auto& [container, page] : panes_) {
@@ -903,7 +903,7 @@ void PaneMotion::Start() {
   for (const auto& [container, page] : panes_) {
     if (!reduced && container->view() && container->view()->layer()) {
       container->view()->layer()->SetRoundedCornerRadius(
-          gfx::RoundedCornersF(kCardRadius));
+          gfx::RoundedCornersF(kContentCardRadius));
     }
   }
   const bool peek = opens || closing;
