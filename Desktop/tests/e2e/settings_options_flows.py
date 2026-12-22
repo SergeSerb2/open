@@ -1,7 +1,7 @@
 """Run settings_options_flows.py --open-binary /path/to/chrome [flow ...] on a real build.
 
 Verifies Downloads, Languages, Display language per OS, Spell check rules,
-Forced language bounds, Startup (including value 6), AllowFileSelectionDialogs,
+Forced language bounds, Startup, AllowFileSelectionDialogs,
 search, and disabled-service removal against real Chromium preferences on disk,
 before and after a full restart.
 """
@@ -37,10 +37,20 @@ class Flows:
         self.call = browser.call
         self.fixtures = fixtures
         self.window, self.space, self.root = bootstrap_start(browser, fixtures)
+        self.saved_secure_prefs: dict = {}
 
     def read_prefs_file(self) -> dict:
         prefs = self.browser.profile_dir / "Default" / "Preferences"
         return json.loads(prefs.read_text())
+
+    def read_secure_prefs_file(self) -> dict:
+        path = self.browser.profile_dir / "Default" / "Secure Preferences"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def read_protected_pref(self, saved: dict, dotted: str):
+        # Chromium stores tracked preferences in Secure Preferences on macOS and Windows.
+        source = self.saved_secure_prefs if (IS_MAC or IS_WIN) else saved
+        return pref_path(source, dotted)
 
     def write_prefs_file(self, data: dict) -> None:
         prefs = self.browser.profile_dir / "Default" / "Preferences"
@@ -57,6 +67,7 @@ class Flows:
     def restart(self) -> dict:
         self.browser.quit()
         saved = self.read_prefs_file()
+        self.saved_secure_prefs = self.read_secure_prefs_file()
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
         return saved
@@ -265,40 +276,65 @@ class Flows:
         self.call("settings.close")
 
     def check_startup(self) -> None:
-        # Item 7: value 6 (LAST_AND_URLS) is treated as restoring last session via ShouldRestoreLastSession().
-        self.browser.quit()
-        data = self.read_prefs_file()
-        data.setdefault("session", {})["restore_on_startup"] = 6
-        data.setdefault("open", {}).setdefault("spaces", {})["continue_where_left_off"] = True
-        self.write_prefs_file(data)
-        self.browser.relaunch()
-        self.window = self.call("window.list")[0]["id"]
-
+        # Set startup choices through the real Settings controls and verify
+        # both directions survive a full restart.
         self.call("settings.open", pane="general")
         st0 = self.call("settings.state")
-        assert st0["restore_on_startup"] == 6, st0
+        assert st0["restore_on_startup"] == 1, st0
         assert st0["restore_session"] is True, st0
-        assert st0["continue_where_left_off"] is True, st0
+        assert st0["continue_where_left_off"] is False, st0
         assert set_element(self.browser, "#pref-restore-session")["checked"] is True
-        assert set_element(self.browser, "#pref-continue-left-off")["checked"] is True
+        cont0 = set_element(self.browser, "#pref-continue-left-off")
+        assert cont0["checked"] is False and cont0["disabled"] is False, cont0
 
-        # Toggle both startup controls and verify real prefs before and after restart.
+        # Enable continue_where_left_off, then turn off restore_session.
         self.click("#pref-continue-left-off")
-        wait_until(lambda: self.call("settings.state")["continue_where_left_off"] is False,
-                   timeout=6, what="continue_where_left_off false")
+        wait_until(lambda: self.call("settings.state")["continue_where_left_off"] is True,
+                   timeout=6, what="continue_where_left_off true")
         self.click("#pref-restore-session")
         wait_until(lambda: self.call("settings.state")["restore_on_startup"] == 5,
                    timeout=6, what="restore_on_startup set to new tab (5)")
+        assert set_element(self.browser, "#pref-restore-session")["checked"] is False
+        assert set_element(self.browser, "#pref-continue-left-off")["disabled"] is True
 
         saved = self.restart()
-        assert pref_path(saved, "session.restore_on_startup") == 5, saved.get("session")
-        assert pref_path(saved, "open.spaces.continue_where_left_off") is False, saved.get("open")
+        assert self.read_protected_pref(saved, "session.restore_on_startup") == 5, (
+            saved.get("session"),
+            self.saved_secure_prefs.get("session"),
+        )
+        assert pref_path(saved, "open.spaces.continue_where_left_off") is True, saved.get("open")
 
         self.call("settings.open", pane="general")
         st1 = self.call("settings.state")
         assert st1["restore_on_startup"] == 5, st1
         assert st1["restore_session"] is False, st1
-        assert st1["continue_where_left_off"] is False, st1
+        assert st1["continue_where_left_off"] is True, st1
+        assert set_element(self.browser, "#pref-restore-session")["checked"] is False
+        assert set_element(self.browser, "#pref-continue-left-off")["disabled"] is True
+
+        # Turn restore_session back on and continue_where_left_off off; verify after restart.
+        self.click("#pref-restore-session")
+        wait_until(lambda: self.call("settings.state")["restore_on_startup"] == 1,
+                   timeout=6, what="restore_on_startup restored to last session (1)")
+        self.click("#pref-continue-left-off")
+        wait_until(lambda: self.call("settings.state")["continue_where_left_off"] is False,
+                   timeout=6, what="continue_where_left_off false")
+
+        saved2 = self.restart()
+        assert self.read_protected_pref(saved2, "session.restore_on_startup") == 1, (
+            saved2.get("session"),
+            self.saved_secure_prefs.get("session"),
+        )
+        assert pref_path(saved2, "open.spaces.continue_where_left_off") is False, saved2.get("open")
+
+        self.call("settings.open", pane="general")
+        st2 = self.call("settings.state")
+        assert st2["restore_on_startup"] == 1, st2
+        assert st2["restore_session"] is True, st2
+        assert st2["continue_where_left_off"] is False, st2
+        assert set_element(self.browser, "#pref-restore-session")["checked"] is True
+        cont2 = set_element(self.browser, "#pref-continue-left-off")
+        assert cont2["checked"] is False and cont2["disabled"] is False, cont2
         self.call("settings.close")
 
     def check_search_and_disabled_services(self) -> None:
