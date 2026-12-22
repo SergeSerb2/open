@@ -211,19 +211,12 @@ class Flows:
         self.stays(tab, self.other + "/p/alt", "the way back from a sign-in page")
 
     def check_old_modifier(self):
-        """The modifiers of an earlier click do not count for a later key."""
-        tab = self.source()
-        focus = "document.querySelector('#same').focus(); true"
+        """The Shift of an earlier click does not count for a later Enter, which alone opens a Peek here."""
+        tab = self.source("pinned")
         self.click(tab, "h1", "Shift")
-        self.call("page.eval", target={"tab": tab}, js=focus)
+        self.call("page.eval", target={"tab": tab}, js="document.querySelector('#blank').focus(); true")
         self.key("Enter")
-        self.stays(tab, self.fixtures.url("p/same"), "Enter without Shift")
-        # Control: Shift+Enter asks for a Peek.
-        tab = self.source()
-        self.click(tab, "h1")
-        self.call("page.eval", target={"tab": tab}, js=focus)
-        self.key("Shift+Enter")
-        self.peek(tab, self.fixtures.url("p/same"))
+        self.peek(tab, self.other + "/p/blank")
 
     def check_frame(self):
         """A click in a frame of another site, which has its own process."""
