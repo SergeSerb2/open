@@ -893,17 +893,18 @@ class LittleShortcut final : public ui::GlobalAcceleratorListener::Observer,
     if (base::CommandLine::ForCurrentProcess()->HasSwitch("headless"))
       return;
     auto* listener = ui::GlobalAcceleratorListener::GetInstance();
-    if (!listener || listener->IsShortcutHandlingSuspended())
+    if (!listener)
       return;
     profile_.Reset();
     if (!profile ||
         !profile->GetPrefs()->GetBoolean("open.keyboard.global_shortcuts")) {
-      if (registered_)
+      if (std::exchange(registered_, false))
         listener->UnregisterAccelerators(this);
-      registered_ = false;
       return;
     }
     profile_.Observe(profile);
+    // While shortcut handling is suspended this fails, and the next window
+    // activation tries again.
     if (!registered_) {
 #if BUILDFLAG(IS_MAC)
       ui::Accelerator key(ui::VKEY_N, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN);
@@ -1954,15 +1955,18 @@ Host* Get(views::View* view) {
 }
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
-  auto* profile = profile_.GetSource();
   for (auto* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetProfile() != profile || !window->GetWindow()->IsActive())
+    if (!window->GetWindow()->IsActive())
       continue;
-    // Little and unsynced windows keep the in-app binding's behavior too.
-    RunAction(window, "new-little-window");
+    // This key replaces the in-app binding, so it uses the active window's
+    // Profile. Popup and developer tools windows have no in-app binding.
+    if (::open_desktop::Get(BrowserView::GetBrowserViewForBrowser(window)))
+      RunAction(window, "new-little-window");
+    else
+      OpenLittleWindow(window->GetProfile(), GURL(), std::string());
     return;
   }
-  if (auto* child = OpenExternalLittleWindow(profile, GURL()))
+  if (auto* child = OpenExternalLittleWindow(profile_.GetSource(), GURL()))
     ::open_desktop::Get(BrowserView::GetBrowserViewForBrowser(child))
         ->ShowShortcutNotice();
 }
