@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import flatten_tree_tabs, wait_until
+from protocol import ProtocolError, choose_menu, flatten_tree_tabs, wait_until
 from scenarios.p0 import bootstrap_start
 from scenarios.p1 import panel_read
 
@@ -39,7 +39,7 @@ def _make_self_signed_cert(directory: Path) -> tuple[Path, Path]:
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
             "-keyout", str(key), "-out", str(cert), "-days", "2",
             "-subj", "/CN=localhost",
-            "-addext", "subjectAltName=DNS:calendar.google.com,DNS:github.com,DNS:meet.google.com,IP:127.0.0.1",
+            "-addext", "subjectAltName=DNS:calendar.google.com,DNS:github.com,DNS:meet.google.com,DNS:sso.example.com,IP:127.0.0.1",
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -54,7 +54,10 @@ class FakeIntegrationsServer:
     def __init__(self) -> None:
         self._dir = Path(tempfile.mkdtemp(prefix="open-fake-int-"))
         self.calendar_html = ""
-        self.github_mode = "auth"  # "auth" | "empty" | "items"
+        # "auth" | "empty" | "items" | "html" (github_html) | "redirect" | a status
+        self.github_mode: str | int = "auth"
+        self.github_html = ""
+        self.requests: list[tuple[str, str, bool]] = []  # host, path, has cookies
         self.github_prs = [
             {"id": "pr-1", "title": "Fix sidebar spacing", "url": "https://github.com/open/desktop/pull/42", "repo": "open/desktop"},
             {"id": "pr-2", "title": "Add reminder badge", "url": "https://github.com/open/desktop/pull/43", "repo": "open/desktop"},
@@ -63,6 +66,7 @@ class FakeIntegrationsServer:
             {"id": "iss-1", "title": "Investigate focus ring", "url": "https://github.com/open/desktop/issues/99", "repo": "open/desktop"},
         ]
         self.rss1_xml = ""
+        self.rss1_type = "application/rdf+xml; charset=utf-8"
 
         cert, key = _make_self_signed_cert(self._dir)
         owner = self
@@ -83,6 +87,7 @@ class FakeIntegrationsServer:
                 parsed = urlparse(self.path)
                 path = parsed.path
                 host = (self.headers.get("Host") or "").split(":")[0].lower()
+                owner.requests.append((host, path, bool(self.headers.get("Cookie"))))
 
                 if host == "calendar.google.com":
                     if path.endswith("/htmlembed"):
@@ -100,7 +105,26 @@ class FakeIntegrationsServer:
                     if path.startswith("/login"):
                         self._send(200, b"<!doctype html><html><title>Sign in to GitHub</title><body>Login</body></html>", "text/html; charset=utf-8")
                         return
+                    if path == "/cookie":
+                        self.send_response(200)
+                        self.send_header("Set-Cookie", "fake_session=1; Path=/; Secure; SameSite=Lax")
+                        self.send_header("Content-Type", "text/html")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                     if path.startswith("/pulls") or path.startswith("/issues"):
+                        if owner.github_mode == "redirect":
+                            self.send_response(302)
+                            self.send_header("Location", "https://sso.example.com/start")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        if owner.github_mode == "html":
+                            self._send(200, owner.github_html.encode("utf-8"), "text/html; charset=utf-8")
+                            return
+                        if isinstance(owner.github_mode, int):
+                            self._send(owner.github_mode, b"No", "text/plain; charset=utf-8")
+                            return
                         if owner.github_mode == "auth":
                             self._send(404, b"Not Found", "text/plain; charset=utf-8")
                             return
@@ -114,7 +138,7 @@ class FakeIntegrationsServer:
                     return
 
                 if path == "/rss1.rdf":
-                    self._send(200, owner.rss1_xml.encode("utf-8"), "application/rdf+xml; charset=utf-8")
+                    self._send(200, owner.rss1_xml.encode("utf-8"), owner.rss1_type)
                     return
 
                 self._send(200, b"<!doctype html><html><title>Fake Service</title><body>ok</body></html>", "text/html; charset=utf-8")
@@ -134,6 +158,9 @@ class FakeIntegrationsServer:
     @property
     def http_origin(self) -> str:
         return f"http://127.0.0.1:{self.http_port}"
+
+    def hits(self, host: str, path: str = "/") -> int:
+        return sum(1 for h, p, _ in list(self.requests) if h == host and p.startswith(path))
 
     def close(self) -> None:
         self._https.shutdown()
@@ -167,6 +194,52 @@ class Flows:
 
     def _sb_eval(self, js: str, window: int | None = None):
         return self.call("page.eval", target={"surface": "sidebar", "window": window or self.window}, js=js)
+
+    def _tabs(self) -> list[dict]:
+        return flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
+
+    def _open(self, url: str, **options) -> str:
+        tab = self.call("tab.open", window=self.window, url=url, space=self.space, foreground=True, **options)["tab"]
+        self.browser.wait_for_load(tab)
+        return tab
+
+    def _offer(self) -> str | None:
+        return self._sb_eval("document.querySelector('[data-open=integration-offer][shown]')?.dataset?.service ?? null")
+
+    def _folder(self, kind: str, url: str = "") -> str:
+        """A new live folder after its first fetch."""
+        fid = self.call("live_folder.create", window=self.window, type=kind, url=url, name=kind)["folder"]
+        self._settled(fid)
+        return fid
+
+    def _settled(self, fid: str) -> dict:
+        return wait_until(
+            lambda: state if not (state := self.call("live_folder.get", folder=fid))["loading"] else None,
+            timeout=8, what="live folder fetch finished",
+        )
+
+    def _refresh(self, fid: str) -> dict:
+        self.call("live_folder.refresh", folder=fid)
+        return self.call("live_folder.get", folder=fid)
+
+    def _feed(self, names: list[str]) -> str:
+        base = self.fake.http_origin
+        items = "".join(
+            f"<item><title>{n}</title><link>{base}/{n}</link><guid>{n}</guid>"
+            "<pubDate>Tue, 22 Dec 2026 10:00:00 GMT</pubDate></item>" for n in names
+        )
+        self.fake.rss1_xml = f'<rss version="2.0"><channel><title>Feed</title><link>{base}/</link>{items}</channel></rss>'
+        return f"{base}/rss1.rdf"
+
+    def _calendar_section(self, day: datetime.date, index: int, rows: list[tuple[str, str, str]]) -> str:
+        events = "".join(
+            f'<tr class="event"><td class="event-time">{when}</td><td><a class="event-link" href="event?eid={eid}">{title}</a></td></tr>'
+            for when, title, eid in rows
+        )
+        return (
+            f'<div class="date-section date-section-{index}"><div class="date">{day:%a %b} {day.day}, {day.year}</div>'
+            f'<table class="events">{events}</table></div>'
+        )
 
     def settings_integrations(self) -> None:
         self.call("settings.open")
@@ -381,6 +454,187 @@ class Flows:
         )
 
 
+    def unknown_page_keeps_tabs(self) -> None:
+        self.fake.github_mode = "items"
+        fid = self._folder("github:pull-requests")
+        assert self.call("live_folder.get", folder=fid)["item_count"] == 2
+        for page in (
+            "<html><title>GitHub</title><body><h1>A new design</h1></body></html>",
+            '<html><body><template><div class="blankslate">No results</div></template><main>A new design</main></body></html>',
+        ):
+            self.fake.github_mode, self.fake.github_html = "html", page
+            state = self._refresh(fid)
+            assert (state["error"], state["item_count"]) == ("failed-fetch", 2), state
+        # GitHub says that there are none.
+        self.fake.github_html = '<html><body><div class="blankslate"><h3 class="blankslate-heading">No results matched your search.</h3></div></body></html>'
+        state = self._refresh(fid)
+        assert (state["error"], state["item_count"]) == (None, 0), state
+
+        feed = self._folder("rss", self._feed(["one", "two"]))
+        assert self.call("live_folder.get", folder=feed)["item_count"] == 2
+        for body, mime in (
+            ("<html><body>Maintenance</body></html>", "text/html"),
+            ('<rss version="2.0"></rss>', "application/rss+xml"),
+            ("{}", "text/plain"),
+        ):
+            self.fake.rss1_xml, self.fake.rss1_type = body, mime
+            state = self._refresh(feed)
+            assert (state["error"], state["item_count"]) == ("failed-fetch", 2), (body, state)
+
+    def titles_with_markup(self) -> None:
+        self.fake.github_mode = "html"
+        self.fake.github_html = """<html><body>
+          <div id="issue_7"><a class="muted" href="/open/desktop">open/desktop</a>
+            <a id="issue_7_open_desktop_link" class="Link" href="/open/desktop/pull/7">Fix <code>foo</code> &amp;amp; <b>bar</b></a></div>
+          <li><a href="/open/desktop/pull/8" data-testid="issue-listitem-title-link"><span>Keep &lt;main&gt;</span></a></li>
+          </body></html>"""
+        fid = self._folder("github:pull-requests")
+        state = self.call("live_folder.get", folder=fid)
+        assert (state["error"], state["item_count"]) == (None, 2), state
+        titles = [self.call("tab.get", tab=item["tab"])["title"] for item in state["items"]]
+        assert sorted(titles) == ["Fix foo &amp; bar", "Keep <main>"], titles
+
+    def turn_on_has_an_effect(self) -> None:
+        self.fake.github_mode = "items"
+        self._open("https://github.com/")
+        wait_until(lambda: self._offer() == "github", timeout=8, what="GitHub offer")
+        # The second click finds no offer.
+        self._sb_eval("(b => { b.click(); b.click(); })(document.querySelector('[data-open=integration-offer-accept]')); true")
+        names = lambda: self._sb_eval(
+            "[...document.querySelectorAll('[data-open=folder][live-folder] [data-open=folder-name]')].map(e => e.textContent.trim())")
+        wait_until(lambda: names() == ["Pull requests"], timeout=8, what="pull request folder")
+        time.sleep(0.5)
+        assert names() == ["Pull requests"], names()
+
+        # The person looks at another Space when they answer.
+        cal = self._open("https://calendar.google.com/calendar/u/0/r")
+        wait_until(lambda: self._offer() == "google_calendar", timeout=8, what="Calendar offer")
+        other = self.call("space.create", window=self.window, name="Other")["space"]
+        self.call("space.activate", window=self.window, space=other)
+        wait_until(lambda: self._offer() == "google_calendar", timeout=8, what="Calendar offer in the other Space")
+        self._sb_eval("document.querySelector('[data-open=integration-offer-accept]').click(); true")
+        wait_until(lambda: self.call("tab.get", tab=cal)["kind"] == "pinned", timeout=8, what="pinned Calendar tab")
+        assert self.call("tab.get", tab=cal)["space"] == self.space
+
+    def github_redirect_stops(self) -> None:
+        self._open("https://github.com/cookie")
+        self.fake.github_mode = "redirect"
+        fid = self._folder("github:pull-requests")
+        assert self.call("live_folder.get", folder=fid)["error"] == "github-no-auth"
+        time.sleep(0.5)
+        pulls = [cookies for host, path, cookies in self.fake.requests if (host, path) == ("github.com", "/pulls")]
+        assert pulls and all(pulls), "the fetch uses the session of the person"
+        assert self.fake.hits("sso.example.com") == 0, self.fake.requests
+
+    def github_refresh_after_sign_in(self) -> None:
+        self.fake.github_mode = "items"
+        fid = self._folder("github:pull-requests")
+        for status in (403, 429):
+            self.fake.github_mode = status
+            state = self._refresh(fid)
+            assert (state["error"], state["item_count"]) == ("failed-fetch", 2), state
+        self.fake.github_mode = "auth"
+        assert self._refresh(fid)["error"] == "github-no-auth"
+        tab = self._open("https://github.com/login")
+        self.fake.github_mode = "items"
+        before = self.fake.hits("github.com", "/pulls")
+        # The next step of the sign-in is no end.
+        self.call("tab.navigate", tab=tab, url="https://github.com/sessions/two-factor")
+        self.browser.wait_for_load(tab, expected_url="https://github.com/sessions/two-factor")
+        time.sleep(0.5)
+        assert self.fake.hits("github.com", "/pulls") == before
+        self.call("tab.navigate", tab=tab, url="https://github.com/")
+        wait_until(
+            lambda: (s := self.call("live_folder.get", folder=fid))["error"] is None and s["item_count"] == 2,
+            timeout=8, what="folder refreshed after the sign-in",
+        )
+
+    def locked_space_no_fetch(self) -> None:
+        """The refresh after the unlock needs the system prompt: check it by hand."""
+        self.fake.github_mode = "items"
+        folders = [self._folder("github:pull-requests"), self._folder("rss", self._feed(["one"]))]
+        for command, state in (("toggle", "enabled"), ("now", "locked")):
+            self.call("input.click", window=self.window, button="right",
+                      target={"surface": "sidebar", "selector": "[data-open=space-header]"})
+            choose_menu(self.call, self.window, f"space-lock-{command}")
+            wait_until(lambda: self.call("ui.state", window=self.window)["space_lock"][state], timeout=5, what=f"{state} Space")
+        fetches = lambda: self.fake.hits("github.com", "/pulls") + self.fake.hits("127.0.0.1", "/rss1.rdf")
+        before = fetches()
+        for fid in folders:
+            try:
+                self.call("live_folder.refresh", folder=fid)
+            except ProtocolError as error:
+                assert error.data["reason"] == "refresh-failed", error
+            else:
+                raise AssertionError("A folder of a locked Space was refreshed")
+        time.sleep(0.5)
+        assert fetches() == before, "a locked Space fetches nothing"
+
+    def refresh_keeps_used_tabs(self) -> None:
+        fid = self._folder("rss", self._feed(["one", "two", "three", "four"]))
+        tabs = {item["url"].rsplit("/", 1)[1]: item["tab"] for item in self.call("live_folder.get", folder=fid)["items"]}
+        self.call("tab.activate", window=self.window, tab=tabs["two"])
+        self.browser.wait_for_load(tabs["two"])
+        self.call("page.eval", target={"tab": tabs["two"]}, js="addEventListener('beforeunload', e => e.preventDefault()); true")
+        self.call("tab.activate", window=self.window, tab=tabs["one"])
+        self.browser.wait_for_load(tabs["one"])
+
+        def left() -> set[str]:
+            self._refresh(fid)
+            return {item["url"].rsplit("/", 1)[1] for item in self.call("live_folder.get", folder=fid)["items"]}
+
+        self._feed(["three", "four"])
+        assert left() == {"one", "two", "three", "four"}, "the active tab and the one with input stay"
+        self._open(f"{self.fake.http_origin}/elsewhere")
+        assert left() == {"two", "three", "four"}, "the tab that nobody uses goes"
+        self.call("split.create", tabs=[tabs["three"], tabs["four"]], layout="vsep")
+        self._feed(["five"])
+        assert {"three", "four"} <= left(), "the panes of a split stay"
+
+    def offer_comes_once(self) -> None:
+        self._open("https://github.com/")
+        wait_until(lambda: self._offer() == "github", timeout=8, what="GitHub offer")
+        # Without an answer, it does not come back after a restart.
+        self.browser.quit()
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+        self.space = self.call("window.list")[0]["active_space"]
+        self._open("https://github.com/pulls")
+        time.sleep(1)
+        assert self._offer() is None
+        # The other service still has its own.
+        self._open("https://calendar.google.com/calendar/u/0/r")
+        wait_until(lambda: self._offer() == "google_calendar", timeout=8, what="Calendar offer")
+
+    def reminders_of_other_spaces_and_runs(self) -> None:
+        now = datetime.datetime.now()
+        start = now + datetime.timedelta(minutes=4)
+        end = start + datetime.timedelta(minutes=30)
+        days = [now.date(), now.date() + datetime.timedelta(days=1)]
+        rows = [(f"{_fmt_time(start)} - {_fmt_time(end)}", "Daily Sync", "ev1")]
+        self.fake.calendar_html = "".join(
+            self._calendar_section(day, i, rows if day == start.date() else []) for i, day in enumerate(days))
+        for name in ("integrations.enabled", "integrations.google_calendar.enabled", "integrations.google_calendar.prompted"):
+            self.call("pref.set", name=name, value=True)
+        count = lambda: self.call("integrations.panel_state", window=self.window)["reminded_count"]
+        cal = self.call("tab.open", window=self.window, url="https://calendar.google.com/calendar/u/0/r", space=self.space, foreground=False)["tab"]
+        self.browser.wait_for_load(cal)
+        other = self.call("space.create", window=self.window, name="Other")["space"]
+        self.call("space.activate", window=self.window, space=other)
+        self.call("window.new", synced=True)
+        self.call("tab.set_kind", tab=cal, kind="pinned")
+        wait_until(lambda: count() == 1, timeout=12, what="reminder of another Space")
+        time.sleep(1)
+        assert count() == 1, "two windows send one reminder"
+        self.browser.quit()
+        before = self.fake.hits("calendar.google.com", "/calendar/u/0/htmlembed")
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+        wait_until(lambda: self.fake.hits("calendar.google.com", "/calendar/u/0/htmlembed") > before, timeout=20, what="agenda after the restart")
+        time.sleep(1)
+        assert count() == 1, "a restart repeats no reminder"
+
+
 FLOWS = [name for name in vars(Flows) if not name.startswith("_")]
 
 
@@ -399,7 +653,8 @@ def main() -> int:
         host_rules = (
             f"MAP calendar.google.com:443 127.0.0.1:{fake.https_port},"
             f"MAP github.com:443 127.0.0.1:{fake.https_port},"
-            f"MAP meet.google.com:443 127.0.0.1:{fake.https_port}"
+            f"MAP meet.google.com:443 127.0.0.1:{fake.https_port},"
+            f"MAP sso.example.com:443 127.0.0.1:{fake.https_port}"
         )
         browser = OpenBackend(
             args.open_binary,

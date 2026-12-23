@@ -70,6 +70,7 @@ function baseSidebarModel(overrides = {}) {
     calendarPrompt: false,
     calendarReminderMinutes: 5,
     calendarContexts: {},
+    calendarReminders: {},
     mediaBarVisible: false,
     mediaCards: [],
     showNewTab: true,
@@ -109,6 +110,33 @@ async function capture(page, filename) {
   const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
   writeFileSync(resolve(kStillsDir, filename), Buffer.from(data, 'base64'));
 }
+
+// Stops the page's clock at this time of today.
+async function setClock(page, hours, minutes) {
+  await page.evaluate(`(() => {
+    const Real = globalThis.RealDate ??= Date;
+    const now = new Real().setHours(${hours}, ${minutes}, 0, 0);
+    globalThis.Date = class extends Real {
+      constructor(...args) { if (args.length) super(...args); else super(now); }
+      static now() { return now; }
+    };
+  })()`);
+}
+
+function agendaSection(day, index, events) {
+  const label = day.toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'});
+  return `<div class="date-section date-section-${index}"><div class="date">${label}</div><table class="events">` +
+      events.map(({time, title, eid, link}) => `<tr class="event"><td class="event-time">${time}</td><td>
+        <a class="event-link" href="event?eid=${eid}"><span class="event-summary">${title}</span></a>
+        ${link ? `<a href="${link}">Join</a>` : ''}</td></tr>`).join('') + '</table></div>';
+}
+
+const calendarRow = {
+  id: 'cal1', name: 'Google Calendar', active: false, faviconUrl: null, changedUrl: null,
+  unloaded: false, multiselected: false, audible: false, muted: false,
+  splitId: null, sublabel: null, agent: false, unread: false, peek: null,
+};
+const notified = page => page.evaluate('window.__calls.filter(c => c[0] === "notifyCalendarEvent")');
 
 const flows = {
   async settings_integrations() {
@@ -333,6 +361,7 @@ const flows = {
         calendarPrompt: false,
         calendarReminderMinutes: 5,
         calendarContexts: {cal1: ':0'},
+        calendarReminders: {cal1: ':0'},
       }))})`);
 
       await waitFor(
@@ -350,6 +379,7 @@ const flows = {
         calendarPrompt: false,
         calendarReminderMinutes: 5,
         calendarContexts: {cal1: ':0'},
+        calendarReminders: {cal1: ':0'},
       }))})`);
       await sleep(100);
       const notifyCalls = await page.evaluate('window.__calls.filter(c => c[0] === "notifyCalendarEvent")');
@@ -395,6 +425,7 @@ const flows = {
         calendarPrompt: false,
         calendarReminderMinutes: 5,
         calendarContexts: {cal1: ':0'},
+        calendarReminders: {cal1: ':0'},
       }))})`);
       await sleep(100);
       assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Join Platform review');
@@ -407,6 +438,140 @@ const flows = {
           page,
           'window.__calls.some(c => c[0] === "openMeeting" && c[1] === "cal1" && c[2] === "https://meet.google.com/abc-defg-hij")',
           'openMeeting called');
+    } finally {
+      await page?.close();
+      rmSync(root, {recursive: true, force: true});
+    }
+  },
+
+  // Midnight is near. The answer holds two days, and the card shows only today.
+  async calendar_past_midnight() {
+    const root = mkdtempSync(join(tmpdir(), 'open-int-webui-'));
+    let page;
+    try {
+      buildSidebarRoot(root);
+      page = await openPage('sidebar.html', {root, width: 280, height: 640, scale: 2, reducedMotion: true});
+      await waitFor(page, 'typeof window.send === "function"', 'sidebar loaded');
+      await setClock(page, 23, 58);
+      const today = new Date();
+      const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+      const night = {time: '12:01am - 1am', title: 'Night shift', eid: 'ev-night'};
+      const late = {time: '11pm - 1am', title: 'Release watch', eid: 'ev-late'};
+      const answers = {
+        both: agendaSection(today, 0, [late]) +
+            agendaSection(tomorrow, 1, [late, night, {time: '9am - 10am', title: 'Standup', eid: 'ev-morning'}]),
+        // Google leaves out a day without events.
+        tomorrowOnly: agendaSection(tomorrow, 0, [night]),
+      };
+      const model = (serial, reminders) => baseSidebarModel({
+        serial, pinned: [{row: calendarRow}], calendarTabs: ['cal1'], calendarPills: ['cal1'], calendarAnchor: 'cal1',
+        calendarContexts: {cal1: ':' + serial}, calendarReminders: reminders,
+      });
+      let serial = 0;
+      for (const [name, html] of Object.entries(answers)) {
+        await page.evaluate(`window.__calls.length = 0;
+            window.replies.fetchAgenda = () => ({status: 'events', html: ${JSON.stringify(html)}});`);
+        ++serial;
+        await page.evaluate(`window.send('showSidebar', ${JSON.stringify(model(serial, {cal1: ':' + serial}))})`);
+        await waitFor(page, 'window.__calls.some(c => c[0] === "notifyCalendarEvent")', name + ' reminder');
+        const calls = await notified(page);
+        assert.equal(calls.length, 1, name);
+        assert.equal(calls[0][3], 'Night shift', name);
+        assert.equal(calls[0][7], tomorrow.getTime() + 60000, name + ' start');
+        const drawn = await page.evaluate(`(() => ({
+          card: document.querySelector('#calendar-preview').textContent,
+          badge: document.querySelector('.calendar-countdown')?.textContent,
+        }))()`);
+        assert.ok(!drawn.card.includes('Night shift') && !drawn.card.includes('Standup'), drawn.card);
+        assert.equal(drawn.card.includes('Release watch'), name === 'both', drawn.card);
+        assert.equal(drawn.badge, 'Night shift in 3m', name);
+      }
+      const dates = await page.evaluate('window.__calls.find(c => c[0] === "fetchAgenda")[2]');
+      assert.match(dates, /^\d{8}\/\d{8}$/);
+
+      // In the evening, tomorrow's first meeting is no countdown yet.
+      await setClock(page, 20, 0);
+      await page.evaluate(`window.replies.fetchAgenda = () => ({status: 'events', html: ${JSON.stringify(answers.both)}});`);
+      await page.evaluate(`window.send('showSidebar', ${JSON.stringify(model(9, {}))})`);
+      await waitFor(page, 'document.querySelector(".calendar-countdown")', 'evening countdown');
+      assert.match(await page.evaluate('document.querySelector(".calendar-countdown").textContent'), /^Release watch at /);
+    } finally {
+      await page?.close();
+      rmSync(root, {recursive: true, force: true});
+    }
+  },
+
+  // The Calendar tabs are in other Spaces, so the sidebar has no row for them.
+  async calendar_reminders_of_other_spaces() {
+    const root = mkdtempSync(join(tmpdir(), 'open-int-webui-'));
+    let page;
+    try {
+      buildSidebarRoot(root);
+      const open = async () => {
+        page = await openPage('sidebar.html', {root, width: 280, height: 640, scale: 2, reducedMotion: true});
+        await waitFor(page, 'typeof window.send === "function"', 'sidebar loaded');
+        await setClock(page, 10, 0);
+        const html = agendaSection(new Date(), 0, [
+          {time: '10:04am - 11am', title: 'Budget', eid: 'ev-budget', link: 'https://meet.google.com/abc-defg-hij'},
+        ]);
+        await page.evaluate(`window.replies.fetchAgenda = () => ({status: 'events', html: ${JSON.stringify(html)}});`);
+      };
+      const show = (overrides) => page.evaluate(`window.send('showSidebar', ${JSON.stringify(baseSidebarModel(overrides))})`);
+      await open();
+      // Two tabs of one account, and a second account.
+      const reminders = {far1: ':0', far2: ':0', work: 'c1:0'};
+      await show({calendarReminders: reminders});
+      await waitFor(page, 'window.__calls.filter(c => c[0] === "notifyCalendarEvent").length === 2', 'both accounts remind');
+      await show({serial: 2, calendarReminders: reminders});
+      await sleep(100);
+      const first = await notified(page);
+      assert.deepEqual(first.map(c => [c[1], c[2].split('|')[0], c[6]]), [
+        ['far1', ':0', 'https://meet.google.com/abc-defg-hij'], ['work', 'c1:0', 'https://meet.google.com/abc-defg-hij'],
+      ]);
+      assert.equal(await page.evaluate('window.__calls.filter(c => c[0] === "fetchAgenda").length'), 2, 'one request per account');
+      const drawn = await page.evaluate(`[document.querySelectorAll('.calendar-countdown').length,
+          document.querySelector('#calendar-preview').hidden]`);
+      assert.deepEqual(drawn, [0, true], 'no badge or card for a tab of another Space');
+
+      // The page is new after a restart and names the event the same way, so the
+      // browser can drop the second reminder.
+      await page.close();
+      await open();
+      await show({calendarReminders: {far1: ':0'}});
+      await waitFor(page, 'window.__calls.some(c => c[0] === "notifyCalendarEvent")', 'reminder of the new page');
+      assert.deepEqual((await notified(page))[0], first[0]);
+
+      // Off reads nothing.
+      await page.evaluate('window.__calls.length = 0');
+      await show({serial: 3, calendarReminderMinutes: 0, calendarReminders: {other: 'c2:0'}});
+      await sleep(100);
+      assert.equal(await page.evaluate('window.__calls.filter(c => c[0] === "fetchAgenda").length'), 0);
+    } finally {
+      await page?.close();
+      rmSync(root, {recursive: true, force: true});
+    }
+  },
+
+  // A concealed sidebar draws the offer, but nobody sees it.
+  async offer_counts_when_seen() {
+    const root = mkdtempSync(join(tmpdir(), 'open-int-webui-'));
+    let page;
+    try {
+      buildSidebarRoot(root);
+      page = await openPage('sidebar.html', {root, width: 250, height: 640, scale: 2, reducedMotion: true});
+      await waitFor(page, 'typeof window.send === "function"', 'sidebar loaded');
+      const shown = () => page.evaluate('window.__calls.filter(c => c[0] === "integrationOfferShown").map(c => c[1])');
+      const show = (serial, integrationOffer) => page.evaluate(
+          `window.send('showSidebar', ${JSON.stringify(baseSidebarModel({serial, integrationOffer}))})`);
+      await page.evaluate('window.send("setPresentation", true, true)');
+      await show(1, 'github');
+      await sleep(100);
+      assert.deepEqual(await shown(), []);
+      await page.evaluate('window.send("setPresentation", true, false)');
+      await show(2, 'github');
+      assert.deepEqual(await shown(), ['github']);
+      await show(3, '');
+      assert.deepEqual(await shown(), ['github']);
     } finally {
       await page?.close();
       rmSync(root, {recursive: true, force: true});
