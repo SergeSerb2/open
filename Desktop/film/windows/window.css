@@ -1,0 +1,32 @@
+@import "../../site/windows/window.css";
+@import "../../webui/overlays/urlbar/urlbar.css";
+
+[compact] {
+  & [data-demo="toolbar"], & [data-demo="sidebar-view"] { display: none; }
+  & [data-demo="content"] { inset: 8px; }
+}
+[part] {
+  &, & body { background: none; }
+  & [data-demo="toolbar"], & [data-demo="sidebar-view"] { display: none; }
+  & article { box-shadow: none; }
+}
+[part="bar"] main { display: none; }
+[part="crew"] [data-demo="content"] { inset: 0 auto auto 0; width: 517px; height: 784px; }
+[part="inn"] [data-demo="content"] { inset: 0 auto auto 0; width: 813px; height: 740px; }
+[part="inn"] .peek { inset: 0; }
+
+body { background: var(--frame); }
+[data-demo="sidebar-view"] { background: none; }
+.wide .map { aspect-ratio: auto; }
+.poster h1 { font-size: 100px; }
+.train { background: #14203f; color: var(--cream); }
+.train h2 { font-size: 64px; }
+.seats { display: grid; grid-template-columns: repeat(8, 1fr); gap: 16px 18px; margin-top: 34px; flex: 1; align-content: start; }
+.seats i { height: 74px; border-radius: 14px 14px 6px 6px; background: #31447a; }
+.seats .gone { background: #202c52; }
+.seats .mine { background: var(--sun); }
+.pay { display: flex; align-items: center; justify-content: space-between; font: 500 24px Instrument; }
+.pay b { padding: 18px 34px; border-radius: 14px; background: var(--flame); font: 24px Dela; }
+
+/* The app uses the font of the system. These pictures look the same on each computer. */
+body, button, input, [data-open] { font-family: Instrument, sans-serif !important; }

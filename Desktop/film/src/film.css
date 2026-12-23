@@ -1,0 +1,3 @@
+@font-face { font-family: "Dela Gothic One"; src: url(open:dela-gothic-one.woff2); }
+@font-face { font-family: "Instrument Sans"; src: url(../../site/assets/fonts/instrument-sans.woff2); font-weight: 400 700; }
+body { margin: 0; background: #000; }
