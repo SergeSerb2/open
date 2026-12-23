@@ -587,6 +587,26 @@ BrowserWindowInterface* FindWindowForFolder(Profile* profile,
   return nullptr;
 }
 
+// A person looks at this tab, hears it, or has work in it. A refresh leaves it
+// open, and a later one removes it.
+bool InUse(Profile* profile, tabs::TabInterface* tab) {
+  auto* contents = tab->GetContents();
+  if (tab->IsSplit() || contents->IsCurrentlyAudible() ||
+      contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
+    return true;
+  }
+  auto* peek = OpenTabData::From(tab).glance();
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile || !WindowSpaces::MaybeFrom(window))
+      continue;
+    if (IsActiveInWindow(window, tab) ||
+        (peek && IsActiveInWindow(window, peek))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class LiveFoldersService : public base::SupportsUserData::Data {
  public:
   explicit LiveFoldersService(Profile* profile) : profile_(profile) {
@@ -1294,10 +1314,6 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
 
     const std::string prefix = folder_id + ":";
-    std::erase_if(item_sublabels_, [&](const auto& pair) {
-      return pair.first.starts_with(prefix) && !fresh_ids.contains(pair.first);
-    });
-
     // Prune dismissed items that are no longer in a non-empty feed.
     if (!items.empty()) {
       std::erase_if(dismissed_items_, [&](const std::string& id) {
@@ -1308,6 +1324,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     auto* strip = window->GetTabStripModel();
     std::vector<tabs::TabHandle> to_remove;
     base::flat_set<std::string> existing_ids;
+    base::flat_set<std::string> kept_ids;
     for (auto* tab : SidebarTabs(window)) {
       const auto& data = OpenTabData::From(tab);
       if (data.folder() != folder_id ||
@@ -1316,11 +1333,18 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       }
       const std::string& comp_id = *data.live_folder_item_id();
       if (!fresh_ids.contains(comp_id)) {
-        to_remove.push_back(tab->GetHandle());
+        if (InUse(profile_, tab))
+          kept_ids.insert(comp_id);
+        else
+          to_remove.push_back(tab->GetHandle());
       } else {
         existing_ids.insert(comp_id);
       }
     }
+    std::erase_if(item_sublabels_, [&](const auto& pair) {
+      return pair.first.starts_with(prefix) &&
+             !fresh_ids.contains(pair.first) && !kept_ids.contains(pair.first);
+    });
 
     for (const auto& item : items) {
       const std::string comp_id = folder_id + ":" + item.id;
