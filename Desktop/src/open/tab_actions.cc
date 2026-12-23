@@ -518,14 +518,17 @@ std::string CreateSplit(Panes panes,
     return "popup";
   }
   std::vector<tabs::TabHandle> handles;
+  const auto& first_data = OpenTabData::From(panes.front());
   for (auto* pane : panes) {
     const auto& data = OpenTabData::From(pane);
     if (pane->GetBrowserWindowInterface() != window || data.parent() ||
         (!restore && !data.Visible(spaces)) ||
-        data.space() != OpenTabData::From(panes.front()).space() ||
+        data.kind() != first_data.kind() ||
+        data.space() != first_data.space() ||
         pane->IsPinned() != panes.front()->IsPinned() ||
-        data.folder() != OpenTabData::From(panes.front()).folder() ||
-        data.kind() == TabKind::kEssential) {
+        data.folder() != first_data.folder() ||
+        (data.kind() == TabKind::kEssential && spaces.separate_essentials() &&
+         data.container() != first_data.container())) {
       return "incompatible-tabs";
     }
     if (pane->IsSplit() &&
@@ -1265,13 +1268,13 @@ std::string MoveItems(BrowserWindowInterface* window,
       return "space-locked";
     if (!essential)
       continue;
-    if (tab->IsSplit())
-      return "split";
     if (added && spaces.separate_essentials() &&
         data.container() != spaces.Find(spaces.active())->container)
       return "container-mismatch";
     size_t count = 0;
     for (auto* other : candidates) {
+      if (other->IsSplit() && SplitPanes(other).front() != other)
+        continue;
       const auto& candidate = OpenTabData::From(other);
       count += (candidate.kind() == TabKind::kEssential ||
                 std::ranges::contains(tabs, other)) &&
@@ -1309,8 +1312,11 @@ std::string MoveItems(BrowserWindowInterface* window,
     place = std::ranges::find(order, target.neighbor);
     if (place == order.end() || !sibling(*place))
       return "invalid-neighbor";
-    if (auto* tab = OpenTabData::Find(profile, *place); tab && tab->IsSplit())
-      place = std::ranges::find(order, OpenTabData::Id(SplitPanes(tab)[0]));
+    if (auto* tab = OpenTabData::Find(profile, *place); tab && tab->IsSplit()) {
+      const auto panes = SplitPanes(tab);
+      place = std::ranges::find(
+          order, OpenTabData::Id(target.before ? panes.front() : panes.back()));
+    }
     if (!target.before)
       ++place;
   } else if (target.section == TabKind::kNormal) {
@@ -1627,6 +1633,26 @@ void ResetPinWithActivation(tabs::TabInterface* tab,
 }  // namespace
 
 void ResetPin(tabs::TabInterface* tab, bool unload) {
+  if (tab->IsSplit() && OpenTabData::From(tab).kind() == TabKind::kEssential) {
+    auto targets = SplitPanes(tab);
+    auto* window = tab->GetBrowserWindowInterface();
+    auto* active = window->GetTabStripModel()->GetActiveTab();
+    if (unload && std::ranges::any_of(targets, [](auto* pane) {
+          return pane->IsActivated() || pane->IsVisible();
+        })) {
+      SwitchAway(tab);
+    }
+    auto last = std::ranges::find(targets, active);
+    if (last == targets.end())
+      last = std::ranges::find(targets, tab);
+    if (last != targets.end())
+      std::iter_swap(last, targets.end() - 1);
+    for (auto* pane : targets) {
+      ResetPinWithActivation(
+          pane, unload, /*activate_loaded=*/!unload && pane == targets.back());
+    }
+    return;
+  }
   ResetPinWithActivation(tab, unload, /*activate_loaded=*/!unload);
 }
 

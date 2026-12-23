@@ -511,14 +511,6 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
                .Set("workspaceUuid", Nullable(d.space()))
                .Set("folderId", Nullable(d.folder().value_or("")))
                .Set("staticLabel", Nullable(d.custom_title())));
-    if (essential) {
-      essentials.EnsureList(d.container().empty() ? "default" : d.container())
-          ->Append(id);
-      continue;
-    }
-    auto& sequence = d.kind() == TabKind::kNormal
-                         ? normal_children[d.space()]
-                         : children[d.folder().value_or(d.space())];
     if (auto split = tab->GetSplit()) {
       auto panes = SplitPanes(tab);
       if (panes.size() >= 2 && std::ranges::all_of(panes, syncable)) {
@@ -532,12 +524,20 @@ Dict ProjectSidebar(Window* window, const Dict* uploaded) {
                Dict()
                    .Set("splitId", id)
                    .Set("tabs", std::move(members))
-                   .Set("workspaceUuid", d.space())
+                   .Set("workspaceUuid", Nullable(d.space()))
                    .Set("folderId", Nullable(d.folder().value_or("")))
                    .Set("gridType", SplitLayout(tab))
                    .Set("pinned", pin.has_value()));
       }
     }
+    if (essential) {
+      essentials.EnsureList(d.container().empty() ? "default" : d.container())
+          ->Append(id);
+      continue;
+    }
+    auto& sequence = d.kind() == TabKind::kNormal
+                         ? normal_children[d.space()]
+                         : children[d.folder().value_or(d.space())];
     sequence.Append(id);
   }
   for (const auto& f : spaces.folders()) {

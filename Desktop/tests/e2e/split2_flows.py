@@ -238,6 +238,195 @@ class Flows:
         assert self.active_tab() == b
         assert_nonces()
 
+    def check_split_essentials(self) -> None:
+        e1 = self.page("ess-1")
+        e2 = self.page("ess-2")
+        url1 = self.fixtures.url("/p/ess-1")
+        url2 = self.fixtures.url("/p/ess-2")
+        self.call("split.create", tabs=[e1, e2], layout="vsep")
+        split_id = self.call("tab.get", tab=e1)["split_id"]
+
+        # 1. Add split to Essentials via tab context menu.
+        menu = self.open_tab_menu(e1)
+        assert "add-essential" in menu and menu["add-essential"]["enabled"], menu
+        choose_menu(self.call, self.window, "add-essential")
+        wait_until(
+            lambda: self.call("tab.get", tab=e1)["kind"] == "essential"
+            and self.call("tab.get", tab=e2)["kind"] == "essential",
+            timeout=6,
+            what="split added to Essentials via menu",
+        )
+        assert self.call("tab.get", tab=e1)["split_id"] == split_id
+        assert self.call("tab.get", tab=e2)["split_id"] == split_id
+
+        # One tile showing both pane icons.
+        tile_info = wait_until(
+            lambda: self.sidebar_eval(
+                """(() => {
+                  const tiles = [...document.querySelectorAll('[data-open=essentials]:not([inert]) > [data-open=split][essential]')];
+                  if (tiles.length !== 1) return null;
+                  const icons = tiles[0].querySelectorAll('[data-open=tab-icon]').length;
+                  return {count: tiles.length, icons};
+                })()"""
+            ),
+            timeout=5,
+            what="one Essential split tile with 2 icons",
+        )
+        assert tile_info == {"count": 1, "icons": 2}, tile_info
+
+        # Switch away and click the Essential split tile to open all panes.
+        self.call("tab.activate", window=self.window, tab=self.root)
+        self.call(
+            "input.click",
+            window=self.window,
+            target={"surface": "sidebar", "selector": '[data-open="essentials"]:not([inert]) > [data-open="split"][essential]'},
+        )
+        wait_until(lambda: self.active_tab() in (e1, e2), timeout=5, what="click Essential split tile opens split")
+        layout = self.call("ui.layout", window=self.window)
+        assert f"pane:{e1}" in layout and f"pane:{e2}" in layout, layout
+
+        # Reset to saved addresses resets ALL panes.
+        away1 = self.fixtures.url("/p/ess-1-away")
+        away2 = self.fixtures.url("/p/ess-2-away")
+        self.call("tab.navigate", tab=e1, url=away1)
+        self.call("tab.navigate", tab=e2, url=away2)
+        self.browser.wait_for_load(e1, expected_url=away1)
+        self.browser.wait_for_load(e2, expected_url=away2)
+        menu = self.open_tab_menu(e1)
+        assert "reset-pinned" in menu, menu
+        choose_menu(self.call, self.window, "reset-pinned")
+        self.browser.wait_for_load(e1, expected_url=url1)
+        self.browser.wait_for_load(e2, expected_url=url2)
+
+        # Unload unloads ALL panes and switches away.
+        menu = self.open_tab_menu(e1)
+        assert "unload" in menu and menu["unload"]["enabled"], menu
+        choose_menu(self.call, self.window, "unload")
+        wait_until(
+            lambda: self.call("tab.get", tab=e1)["discarded"]
+            and self.call("tab.get", tab=e2)["discarded"]
+            and self.active_tab() not in (e1, e2),
+            timeout=6,
+            what="Essential split unloaded",
+        )
+
+        # Click tile again to reload all panes, navigate away, then close (Accel+W)
+        # follows default reset-unload-switch behavior for Essentials.
+        self.call("tab.activate", window=self.window, tab=e1)
+        self.browser.wait_for_load(e1, expected_url=url1)
+        self.browser.wait_for_load(e2, expected_url=url2)
+        self.call("tab.navigate", tab=e1, url=away1)
+        self.call("tab.navigate", tab=e2, url=away2)
+        self.browser.wait_for_load(e1, expected_url=away1)
+        self.browser.wait_for_load(e2, expected_url=away2)
+        self.call("input.key", window=self.window, chord="Accel+W")
+        wait_until(
+            lambda: self.call("tab.get", tab=e1)["kind"] == "essential"
+            and self.call("tab.get", tab=e2)["kind"] == "essential"
+            and self.call("tab.get", tab=e1)["discarded"]
+            and self.call("tab.get", tab=e2)["discarded"]
+            and self.call("tab.get", tab=e1)["url"] == url1
+            and self.call("tab.get", tab=e2)["url"] == url2
+            and self.active_tab() not in (e1, e2),
+            timeout=6,
+            what="Accel+W resets, unloads, and switches away from Essential split",
+        )
+
+        # Second synced window shows the Essential split tile and opens all panes on click.
+        peer = self.call("window.new", synced=True)["window"]
+        wait_until(
+            lambda: self.sidebar_eval(
+                "document.querySelectorAll('[data-open=essentials]:not([inert]) > [data-open=split][essential]').length",
+                window=peer,
+            ) == 1,
+            timeout=6,
+            what="second window shows Essential split tile",
+        )
+        self.call(
+            "input.click",
+            window=peer,
+            target={"surface": "sidebar", "selector": '[data-open="essentials"]:not([inert]) > [data-open="split"][essential]'},
+        )
+        wait_until(
+            lambda: self.active_tab(peer) in (e1, e2),
+            timeout=6,
+            what="second window activates Essential split",
+        )
+        peer_layout = self.call("ui.layout", window=peer)
+        assert f"pane:{e1}" in peer_layout and f"pane:{e2}" in peer_layout, peer_layout
+        self.call("window.close", window=peer)
+        wait_until(
+            lambda: all(w["id"] != peer for w in self.call("window.list")),
+            timeout=5,
+            what="second window closed",
+        )
+
+        # Survives full restart as an Essential split.
+        self.browser.quit()
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+        wait_until(
+            lambda: self.sidebar_eval(
+                "document.querySelectorAll('[data-open=essentials]:not([inert]) > [data-open=split][essential]').length"
+            ) == 1,
+            timeout=8,
+            what="Essential split survives restart",
+        )
+        tree = self.call("ui.tree", window=self.window)
+        ess_tabs = [n["tab"] for n in tree["essentials"] if n["type"] == "tab"]
+        assert len(ess_tabs) == 2 and ess_tabs[0]["split_id"] == ess_tabs[1]["split_id"], ess_tabs
+        e1, e2 = ess_tabs[0]["id"], ess_tabs[1]["id"]
+
+        # "Remove from Essentials" via menu makes it a normal split.
+        menu = self.open_tab_menu(e1)
+        assert "remove-essential" in menu, menu
+        choose_menu(self.call, self.window, "remove-essential")
+        wait_until(
+            lambda: self.call("tab.get", tab=e1)["kind"] == "normal"
+            and self.call("tab.get", tab=e2)["kind"] == "normal"
+            and self.call("tab.get", tab=e1)["split_id"] == self.call("tab.get", tab=e2)["split_id"]
+            and bool(self.call("tab.get", tab=e1)["split_id"]),
+            timeout=6,
+            what="Remove from Essentials makes normal split",
+        )
+
+        # Add and remove via command bar.
+        self.call("tab.activate", window=self.window, tab=e1)
+        self.run_urlbar_command("add to essentials", "add-essential")
+        wait_until(
+            lambda: self.call("tab.get", tab=e1)["kind"] == "essential"
+            and self.call("tab.get", tab=e2)["kind"] == "essential",
+            timeout=6,
+            what="command bar Add to Essentials on split",
+        )
+        self.run_urlbar_command("remove from essentials", "remove-essential")
+        wait_until(
+            lambda: self.call("tab.get", tab=e1)["kind"] == "normal"
+            and self.call("tab.get", tab=e2)["kind"] == "normal",
+            timeout=6,
+            what="command bar Remove from Essentials on split",
+        )
+
+        # Add via real sidebar drag from normal split row up into Essentials.
+        sidebar_box = self.layout_box("sidebar")
+        tab_box = self.layout_box(f"tab:{e1}")
+        ess_top = int(sidebar_box["y"] + 56)
+        self.call(
+            "input.drag",
+            window=self.window,
+            from_x=int(tab_box["x"] + tab_box["width"] // 2),
+            from_y=int(tab_box["y"] + tab_box["height"] // 2),
+            to_x=int(sidebar_box["x"] + sidebar_box["width"] // 2),
+            to_y=ess_top,
+            steps=10,
+        )
+        wait_until(
+            lambda: self.call("tab.get", tab=e1)["kind"] == "essential"
+            and self.call("tab.get", tab=e2)["kind"] == "essential",
+            timeout=6,
+            what="drag split into Essentials",
+        )
+
 
 def main() -> int:
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}

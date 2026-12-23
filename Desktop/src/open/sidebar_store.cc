@@ -695,7 +695,7 @@ void SidebarStore::SeedSplits() {
       auto* tab = OpenTabData::Find(profile_, id.GetString());
       if (tab && !removed_.contains(id.GetString()) &&
           !separated_.contains({text, id.GetString()}) &&
-          OpenTabData::From(tab).kind() == TabKind::kPinned)
+          OpenTabData::From(tab).kind() != TabKind::kNormal)
         panes.push_back(tab);
     }
     const auto id = split_tabs::SplitTabId::FromRawToken(
@@ -845,8 +845,6 @@ bool SidebarStore::RestoreMissingRows(Dict& next) const {
     });
     // Keep current titles, URLs and other edits. A split has one location.
     auto& first = tabs[index.at(panes.front().GetString())].GetDict();
-    if (Text(first, "space").empty())
-      first.Set("space", Text(next, "active"));
     for (const auto& pane : panes) {
       auto& pin = tabs[index.at(pane.GetString())].GetDict();
       if (&pin == &first)

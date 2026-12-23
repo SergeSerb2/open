@@ -779,7 +779,8 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
   sidebar.addEventListener("click", event => {
     const target = event.target as Element;
     const button = target.closest<HTMLElement>('button, [data-open="folder-label"]');
-    const tabId = target.closest<HTMLElement>('[data-open="tab"]')?.dataset["id"] ?? "";
+    const tabId = (target.closest<HTMLElement>('[data-open="tab"]') ??
+      target.closest<HTMLElement>('[data-open="split"]')?.querySelector<HTMLElement>('[data-open="tab"]'))?.dataset["id"] ?? "";
     switch (button?.dataset["open"]) {
       case "tab-audio": return actions.toggleMute?.(tabId);
       case "tab-close": return actions.close(tabId);
@@ -849,7 +850,9 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
 
   // Middle click closes a tab.
   sidebar.addEventListener("auxclick", event => {
-    const row = (event.target as Element).closest<HTMLElement>('[data-open="tab"]');
+    const target = event.target as Element;
+    const row = target.closest<HTMLElement>('[data-open="tab"]') ??
+      target.closest<HTMLElement>('[data-open="split"]')?.querySelector<HTMLElement>('[data-open="tab"]');
     if (event.button === 1 && row) {
       event.preventDefault();
       actions.close(row.dataset["id"]!);
@@ -1000,7 +1003,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
 
     const pinnedItem = (item: Item): HTMLElement => (item.kind === "tab" ? tabRow(item, "pinned") : folderRow(item));
 
-    function grouped<T extends Item>(items: readonly T[], renderItem: (item: T) => HTMLElement): HTMLElement[] {
+    function grouped<T extends Item>(items: readonly T[], renderItem: (item: T) => HTMLElement, essential = false): HTMLElement[] {
       const nodes: HTMLElement[] = [];
       const groups = new Map<HTMLElement, HTMLElement[]>();
       for (const item of items) {
@@ -1021,6 +1024,8 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
         groups.get(group)!.push(row);
       }
       for (const [group, rows] of groups) {
+        toggle(group, "essential", essential);
+        setAttr(group, "data-count", String(rows.length));
         place(group, rows);
       }
       return nodes;
@@ -1053,7 +1058,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
       const users = shown ? [activePage] : pages.filter(page => page.essentials === key);
       const page = users[0]!;
       resumeTab = !shown && users.every(user => user.resumeTab === page.resumeTab) ? page.resumeTab : null;
-      place(group, (shown ? model.essentials : model.otherEssentials?.get(key) ?? []).map(tab => tabRow(tab, "essential")));
+      place(group, grouped(shown ? model.essentials : model.otherEssentials?.get(key) ?? [], tab => tabRow(tab, "essential"), true));
       toggle(group, "inert", !shown);
       setTheme(group, page.theme);
     }

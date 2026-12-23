@@ -603,7 +603,7 @@ editor.addEventListener('close', () => {
 });
 // Tabs and New Tab own their action through click (urlbar B28).
 document.addEventListener('mousedown', e => {
-  if (!(e.target as Element).closest('[role=tab], #live-folder-editor, [data-open=new-tab], [data-open=media-controls]')) {
+  if (!(e.target as Element).closest('[role=tab], [data-open=split], #live-folder-editor, [data-open=new-tab], [data-open=media-controls]')) {
     sidebar.dismissUrlbar();
   }
 });
@@ -624,7 +624,8 @@ root.addEventListener('contextmenu', e => {
 
 // The browser shows these items as a native menu and returns the chosen id.
 async function showMenu(target: Element, x: number, y: number) {
-  const tab = target.closest<HTMLElement>('[role=tab]');
+  const tab = target.closest<HTMLElement>('[role=tab]') ??
+    target.closest<HTMLElement>('[data-open=split]')?.querySelector<HTMLElement>('[role=tab]');
   if (tab) {
     sidebar.openTabMenu(tab.dataset['id']!, Math.round(x), Math.round(y));
     return;

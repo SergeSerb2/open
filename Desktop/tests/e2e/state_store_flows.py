@@ -451,11 +451,14 @@ class Flows:
         self.move([y, z], "normal", neighbor=w)
         assert self.normal() == [self.root, w, z, y, x], self.normal()
 
-        # A pane takes its split along.
+        # A pane takes its split along, including into and out of Essentials.
         self.call("split.create", tabs=[z, y], layout="vsep")
         self.move([y], "normal", neighbor=self.root, before=True)
         assert self.normal() == [[z, y], self.root, w, x], self.normal()
-        self.rejected("split", [y], "essential")
+        self.move([y], "essential", neighbor=self.essential)
+        assert self.shape()["essentials"] == [self.essential, [z, y]], self.shape()["essentials"]
+        self.move([y], "normal", neighbor=self.root, before=True)
+        assert self.normal() == [[z, y], self.root, w, x], self.normal()
 
         # Into a folder in another Space, beside a neighbor.
         inside = find_folder_in_tree(self.tree(), self.folder)["children"]

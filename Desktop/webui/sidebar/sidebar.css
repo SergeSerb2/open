@@ -1597,6 +1597,75 @@ svg[filled] {
   }
 }
 
+/* A split in Essentials is one tile that shows the icons of its panes. */
+[data-open='split'][essential] {
+  min-height: var(--open-essential-height);
+  margin: var(--open-tab-margin);
+  padding: 4px;
+  gap: 4px;
+  justify-content: center;
+  border-radius: var(--open-radius-item);
+  background: var(--open-element-bg);
+
+  @media not (prefers-reduced-motion: reduce) {
+    transition: scale 0.1s ease;
+  }
+
+  [data-open='sidebar']:not([dragging]) &:active {
+    scale: var(--open-active-tab-scale);
+    rotate: 0.01deg;
+  }
+
+  &:is(:hover, [hover]):not(:has(> :is([selected], [resumes]))) {
+    background: var(--open-active-bg);
+  }
+
+  &:has(> :is([selected], [resumes])) {
+    background: var(--open-selected-bg);
+    box-shadow: var(--open-selected-shadow);
+  }
+
+  &:has(> [data-open='tab']:focus-visible) {
+    outline: 2px solid var(--open-sky);
+    outline-offset: -1px;
+  }
+
+  &[data-count='3'],
+  &[data-count='4'] {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    place-content: center;
+    place-items: center;
+    gap: 3px;
+
+    & [data-open='tab-icon'] {
+      width: var(--open-size-item-xsmall);
+      height: var(--open-size-item-xsmall);
+    }
+  }
+
+  & > [data-open='tab'] {
+    flex: none;
+    min-height: 0;
+    overflow: visible;
+    container-type: normal;
+
+    &::after,
+    & > [data-open='tab-background'] {
+      display: none;
+    }
+  }
+
+  @container (width < 72px) {
+    gap: 2px;
+
+    & [data-open='tab-icon'] {
+      width: var(--open-size-item-xsmall);
+      height: var(--open-size-item-xsmall);
+    }
+  }
+}
+
 [data-open='split-limit'] {
   position: fixed;
   inset: auto 8px 50px;
@@ -2406,6 +2475,16 @@ svg[filled] {
   &::before,
   &::after {
     display: none;
+  }
+}
+
+[data-open='split'][essential][dragged] {
+  visibility: visible;
+  background: var(--open-hover-bg);
+  box-shadow: none;
+
+  & > * {
+    visibility: hidden;
   }
 }
 

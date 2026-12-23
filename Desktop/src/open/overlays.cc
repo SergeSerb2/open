@@ -811,8 +811,11 @@ void RunTabMenuItem(BrowserView* browser_view,
   } else if (id == "reopen-closed") {
     chrome::ExecuteCommand(browser, IDC_RESTORE_TAB);
   } else if (id == "reset-pinned") {
-    if (tab->IsPinned())
+    if (tab->IsPinned()) {
+      if (owner_win != browser)
+        ActivateInWindow(browser, tab);
       ResetPin(tab, false);
+    }
   }
 }
 
@@ -847,16 +850,26 @@ MenuItems TabMenuItems(Window* browser, tabs::TabInterface* tab) {
   const bool is_split = tab->IsSplit();
   const bool otr = browser->GetProfile()->IsOffTheRecord();
   const bool loaded =
-      tab->GetContents()->GetPrimaryMainFrame()->IsRenderFrameLive();
+      is_split ? std::ranges::any_of(SplitPanes(tab), [](auto* pane) {
+                   return pane->GetContents()
+                       ->GetPrimaryMainFrame()
+                       ->IsRenderFrameLive();
+                 })
+               : tab->GetContents()->GetPrimaryMainFrame()->IsRenderFrameLive();
 
   int essentials_count = 0;
   int duplicate_count = 0;
   const GURL tab_url = tab->GetURL();
+  const auto* active_space = spaces.Find(spaces.active());
   for (auto* t : SidebarTabs(browser)) {
-    if (OpenTabData::From(t).kind() == TabKind::kEssential) {
+    const auto& td = OpenTabData::From(t);
+    if (td.kind() == TabKind::kEssential &&
+        (!t->IsSplit() || SplitPanes(t).front() == t) &&
+        (!spaces.separate_essentials() ||
+         (active_space && td.container() == active_space->container))) {
       ++essentials_count;
     }
-    if (t != tab && !t->IsPinned() && OpenTabData::From(t).Visible(spaces) &&
+    if (t != tab && !t->IsPinned() && td.Visible(spaces) &&
         t->GetURL() == tab_url) {
       ++duplicate_count;
     }
@@ -911,7 +924,7 @@ MenuItems TabMenuItems(Window* browser, tabs::TabInterface* tab) {
   if (essential) {
     items.push_back(ActionItem("remove-essential", "Remove from Essentials"));
     items.push_back(ActionItem("move-pinned", "Move to Pinned Tabs"));
-  } else if (!is_split && !otr) {
+  } else if (!otr) {
     // Cocoa menus have no secondary text, so the count is part of the label.
     items.push_back(ActionItem("add-essential",
                                "Add to Essentials (" +

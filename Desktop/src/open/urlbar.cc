@@ -193,8 +193,9 @@ bool Available(Window* window, const Action& action) {
            chrome::IsCommandEnabled(window, action.command);
   auto id = action.id;
   auto* profile = window->GetProfile();
-  bool editable = !profile->IsOffTheRecord() && !tab->IsSplit() &&
-                  !data.parent() && !data.lock_tab() && !locked;
+  const bool essential_editable =
+      !profile->IsOffTheRecord() && !data.parent() && !data.lock_tab() && !locked;
+  bool editable = essential_editable && !tab->IsSplit();
   if (id == "copy-url")
     return !LacksPageFor(window, IDC_COPY_URL);
   if (id == "expand-view")
@@ -219,9 +220,9 @@ bool Available(Window* window, const Action& action) {
            profile->GetPrefs()->GetBoolean("open.tabs.rename_tabs");
   }
   if (id == "add-essential")
-    return editable && data.kind() != TabKind::kEssential;
+    return essential_editable && data.kind() != TabKind::kEssential;
   if (id == "remove-essential")
-    return editable && data.kind() == TabKind::kEssential;
+    return essential_editable && data.kind() == TabKind::kEssential;
   if (id == "pinned-tab-reset-shortcut")
     return tab->IsPinned() && data.Changed(tab);
   if (id == "space-forward" || id == "space-backward")

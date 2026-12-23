@@ -157,11 +157,29 @@ const flows = {
     const {tabs} = await state(page);
     assert.equal(tabs.indexOf('Right pane'), tabs.indexOf('Left pane') + 1);
     assert(tabs.indexOf('Left pane') < 3);
-    // A split has no place in the Essentials.
+    // A split can be dragged into Essentials as one tile, reordered, and dragged back out.
     await lift(page, 'Left pane', await page.point('Essential 1', 0.5));
-    assert.equal(await page.evaluate(`document.querySelectorAll('[data-open=drag-tile]').length`), 0);
-    await page.key('Escape');
-    await page.release();
+    assert.equal(await page.evaluate(`document.querySelectorAll('[data-open=drag-tile]').length`), 1);
+    await drop(page);
+    let log = await moves(page);
+    assert.equal(log.at(-1).target.section, 'essential');
+    assert.equal(log.at(-1).error, null);
+    assert.equal(await page.evaluate(`document.querySelectorAll('[data-open=essentials]:not([inert]) > [data-open=split][essential]').length`), 1);
+    const {tiles} = await state(page);
+    assert.equal(tiles.indexOf('Right pane'), tiles.indexOf('Left pane') + 1);
+    // Reorder inside Essentials.
+    await lift(page, 'Left pane', await page.point('Essential 4', 0.5), {dx: 0.5});
+    await drop(page);
+    const reordered = (await state(page)).tiles;
+    assert.equal(reordered.indexOf('Right pane'), reordered.indexOf('Left pane') + 1);
+    assert(reordered.indexOf('Left pane') > reordered.indexOf('Essential 2'));
+    // Drag back out to normal tabs.
+    await lift(page, 'Left pane', await page.point('Tab 2', 0.7), {dx: 0.5});
+    await drop(page);
+    log = await moves(page);
+    assert.equal(log.at(-1).target.section, 'normal');
+    assert.equal(log.at(-1).error, null);
+    assert.equal(await page.evaluate(`document.querySelectorAll('[data-open=essentials]:not([inert]) > [data-open=split][essential]').length`), 0);
   },
   async many(page) {
     await select(page, 'Tab 3', 'Tab 5', 'Tab 8');
