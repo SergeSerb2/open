@@ -867,7 +867,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
         return;
     }
     if (tabId) {
-      actions.activate(tabId, event.altKey);
+      actions.activate(tabId, event.altKey, accelHeld(event));
     }
   });
 
