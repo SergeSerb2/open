@@ -390,8 +390,18 @@ class Flows:
                                         document.fonts.status === 'loaded' && !document.getAnimations().length"""))
 
         wait_until(import_ready, timeout=10, what="Import choices and still picture ready")
-        wait_until(lambda: not self.call("perf.idle_state", window=self.window)["vsync_enabled"],
-                   timeout=15, what="Import page at rest")
+        # The window can submit late startup frames even without extensions.
+        # Require four seconds of quiet (16 consecutive 250 ms samples) before
+        # checking that Import stays idle.
+        quiet = 0
+
+        def at_rest():
+            nonlocal quiet
+            active = self.call("perf.idle_state", window=self.window)["vsync_enabled"]
+            quiet = 0 if active else quiet + 1
+            return quiet >= 16
+
+        wait_until(at_rest, timeout=15, interval=0, what="Import page at rest")
         for _ in range(4):
             time.sleep(0.5)
             assert not self.call("perf.idle_state", window=self.window)["vsync_enabled"], "Import page keeps drawing"
