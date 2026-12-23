@@ -23,10 +23,12 @@
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "base/task/bind_post_task.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/uuid.h"
@@ -142,8 +144,8 @@ struct LiveFolderEntry {
   std::unique_ptr<network::SimpleURLLoader> icon_loader;
   uint64_t fetch_generation = 0;
   uint64_t icon_generation = 0;
-  // A fetch was due while the Space was locked.
-  bool fetch_on_unlock = false;
+  // A fetch was due while the Space was locked, or no window showed the folder.
+  bool fetch_waits = false;
   base::OneShotTimer timer;
   std::vector<base::OnceCallback<void(bool)>> pending_callbacks;
 };
@@ -246,8 +248,9 @@ std::string UnescapeHtml(std::string text) {
 
 // The text inside an element, without the tags in it.
 std::string TextOfHtml(std::string html) {
-  const re2::RE2 tag(R"RE(<(?:[^>"]|"[^"]*")*>)RE", re2::RE2::Latin1);
-  re2::RE2::GlobalReplace(&html, tag, "");
+  static const base::NoDestructor<re2::RE2> tag(
+      R"RE(<(?:[^>"]|"[^"]*")*>)RE", re2::RE2::Latin1);
+  re2::RE2::GlobalReplace(&html, *tag, "");
   return base::CollapseWhitespaceASCII(UnescapeHtml(std::move(html)), false);
 }
 
@@ -270,33 +273,49 @@ bool LooksLikeGitHubLoginPage(const std::string& html) {
          html.contains("name=\"login\"");
 }
 
+// The words must be near the start of the box: a page can hold other boxes.
+bool SaysNoResults(std::string_view html) {
+  static const base::NoDestructor<re2::RE2> box(
+      R"RE((?i)\bclass="[^"]*blankslate[^"]*")RE", re2::RE2::Latin1);
+  static const base::NoDestructor<re2::RE2> words(R"RE((?i)\bno results\b)RE",
+                                                  re2::RE2::Latin1);
+  while (re2::RE2::FindAndConsume(&html, *box)) {
+    if (re2::RE2::PartialMatch(html.substr(0, 800), *words))
+      return true;
+  }
+  return false;
+}
+
 // The results of a GitHub page. An empty list means that GitHub said there are
 // none. Without a value we do not know the page, and nothing may close.
 std::optional<std::vector<FeedItem>> ParseGitHubHtml(std::string html,
                                                      const GURL& base_url,
                                                      int max_items) {
   // Scripts and templates are not on the page, and can hold any markup.
-  const re2::RE2 hidden(
-      R"RE((?is)<(?:script|template)\b.*?</(?:script|template)>)RE",
-      re2::RE2::Latin1);
-  re2::RE2::GlobalReplace(&html, hidden, "");
+  static const base::NoDestructor<re2::RE2> script(
+      R"RE((?is)<script\b.*?</script>)RE", re2::RE2::Latin1);
+  static const base::NoDestructor<re2::RE2> hidden(
+      R"RE((?is)<template\b.*?</template>)RE", re2::RE2::Latin1);
+  re2::RE2::GlobalReplace(&html, *script, "");
+  re2::RE2::GlobalReplace(&html, *hidden, "");
 
-  const re2::RE2 link(R"RE((?is)<a\b((?:[^>"]|"[^"]*")*)>(.*?)</a>)RE",
-                      re2::RE2::Latin1);
-  const re2::RE2 title_link(
+  static const base::NoDestructor<re2::RE2> link(
+      R"RE((?is)<a\b((?:[^>"]|"[^"]*")*)>(.*?)</a>)RE", re2::RE2::Latin1);
+  static const base::NoDestructor<re2::RE2> title_link(
       R"RE((?i)(?:^|\s)(?:data-testid="issue-listitem-title-link"|id="issue_[^"]*"))RE",
       re2::RE2::Latin1);
-  const re2::RE2 href(R"RE((?i)(?:^|\s)href="([^"]+)")RE", re2::RE2::Latin1);
+  static const base::NoDestructor<re2::RE2> href(
+      R"RE((?i)(?:^|\s)href="([^"]+)")RE", re2::RE2::Latin1);
   std::vector<FeedItem> items;
   base::flat_set<std::string> seen;
   std::string_view input(html);
   std::string attributes;
   std::string inner;
   while (static_cast<int>(items.size()) < max_items &&
-         re2::RE2::FindAndConsume(&input, link, &attributes, &inner)) {
+         re2::RE2::FindAndConsume(&input, *link, &attributes, &inner)) {
     std::string raw_href;
-    if (!re2::RE2::PartialMatch(attributes, title_link) ||
-        !re2::RE2::PartialMatch(attributes, href, &raw_href)) {
+    if (!re2::RE2::PartialMatch(attributes, *title_link) ||
+        !re2::RE2::PartialMatch(attributes, *href, &raw_href)) {
       continue;
     }
     GURL resolved = base_url.Resolve(UnescapeHtml(std::move(raw_href)));
@@ -312,10 +331,7 @@ std::optional<std::vector<FeedItem>> ParseGitHubHtml(std::string html,
     items.push_back({std::move(id), std::move(title), std::move(sublabel),
                      std::move(resolved)});
   }
-  const re2::RE2 no_results(
-      R"RE((?is)\bclass="[^"]*blankslate[^"]*".{0,800}?\bno results\b)RE",
-      re2::RE2::Latin1);
-  if (items.empty() && !re2::RE2::PartialMatch(html, no_results))
+  if (items.empty() && !SaysNoResults(html))
     return std::nullopt;
   return items;
 }
@@ -963,10 +979,18 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     });
   }
 
-  void OnSpacesUnlocked() {
+  // A fetch can be due before the sidebar is loaded, or without a window.
+  void OnNewWindow() {
+    if (auto* store = SidebarStore::For(profile_)) {
+      store->WhenSettled(base::BindPostTaskToCurrentDefault(base::BindOnce(
+          &LiveFoldersService::FetchWaiting, weak_.GetWeakPtr())));
+    }
+  }
+
+  void FetchWaiting() {
     std::vector<std::string> ids;
     for (const auto& [id, entry] : entries_) {
-      if (entry->fetch_on_unlock)
+      if (entry->fetch_waits)
         ids.push_back(id);
     }
     for (const auto& id : ids)
@@ -1009,7 +1033,8 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     entry->timer.Stop();
     auto* window = FindWindowForFolder(profile_, folder_id);
     if (!window) {
-      FailFetch(folder_id, "missing-window");
+      entry->fetch_waits = true;
+      FinishFetch(folder_id, false);
       return;
     }
     auto& spaces = WindowSpaces::From(window);
@@ -1020,11 +1045,11 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       return;
     }
     if (spaces.Locked(space->id)) {
-      entry->fetch_on_unlock = true;
+      entry->fetch_waits = true;
       FinishFetch(folder_id, false);
       return;
     }
-    entry->fetch_on_unlock = false;
+    entry->fetch_waits = false;
     if (IsGitHubType(entry->type) &&
         !profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
       FinishFetch(folder_id, false);
@@ -1259,7 +1284,8 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     auto* entry = it->second.get();
     auto* window = FindWindowForFolder(profile_, folder_id);
     if (!window) {
-      FailFetch(folder_id, "missing-window");
+      entry->fetch_waits = true;
+      FinishFetch(folder_id, false);
       return;
     }
     auto& spaces = WindowSpaces::From(window);
@@ -1271,7 +1297,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
     // The Space was locked while the answer was on its way.
     if (spaces.Locked(space->id)) {
-      entry->fetch_on_unlock = true;
+      entry->fetch_waits = true;
       FinishFetch(folder_id, false);
       return;
     }
@@ -1641,11 +1667,11 @@ bool HasPullRequests(Profile* profile) {
 }
 
 void OnSpacesUnlocked(Profile* profile) {
-  LiveFoldersService::From(profile).OnSpacesUnlocked();
+  LiveFoldersService::From(profile).FetchWaiting();
 }
 
 void Initialize(Profile* profile) {
-  LiveFoldersService::From(profile);
+  LiveFoldersService::From(profile).OnNewWindow();
 }
 
 }  // namespace open_desktop::live_folders

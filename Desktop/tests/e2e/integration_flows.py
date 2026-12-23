@@ -461,6 +461,8 @@ class Flows:
         for page in (
             "<html><title>GitHub</title><body><h1>A new design</h1></body></html>",
             '<html><body><template><div class="blankslate">No results</div></template><main>A new design</main></body></html>',
+            '<html><body><template><script></script><div class="blankslate">No results</div></template><main>A new design</main></body></html>',
+            '<html><body><div class="blankslate">Loading</div>' + "x" * 900 + "<p>No results</p></body></html>",
         ):
             self.fake.github_mode, self.fake.github_html = "html", page
             state = self._refresh(fid)
@@ -569,6 +571,20 @@ class Flows:
                 raise AssertionError("A folder of a locked Space was refreshed")
         time.sleep(0.5)
         assert fetches() == before, "a locked Space fetches nothing"
+
+    def overdue_after_restart(self) -> None:
+        """A fetch that is due at the start waits for the sidebar."""
+        fid = self._folder("rss", self._feed(["one"]))
+        self.browser.quit()
+        path = self.browser.profile_dir / "Default" / "Preferences"
+        prefs = json.loads(path.read_text())
+        prefs["open"]["live_folders"]["folders"][fid]["last_fetched_ms"] = 0
+        path.write_text(json.dumps(prefs))
+        self._feed(["one", "two"])
+        self.browser.relaunch()
+        self.window = self.call("window.list")[0]["id"]
+        wait_until(lambda: any(t["url"].endswith("/two") for t in self._tabs()), timeout=15, what="overdue folder refreshed")
+        assert self._settled(fid)["error"] is None, "the start leaves no error"
 
     def refresh_keeps_used_tabs(self) -> None:
         fid = self._folder("rss", self._feed(["one", "two", "three", "four"]))

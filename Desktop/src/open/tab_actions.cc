@@ -820,6 +820,8 @@ std::string SplitWithNewTab(Panes panes, std::string_view layout) {
   }
   const TabKind kind = place.kind();
   if (kind == TabKind::kEssential) {
+    if (spaces.Locked(spaces.active()))
+      return "space-locked";
     // The tile stays. Copies of its pages go into the Space.
     for (auto*& pane : panes)
       pane = CopyToSpace(pane);

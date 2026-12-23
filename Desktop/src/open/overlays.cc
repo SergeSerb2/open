@@ -1143,14 +1143,31 @@ void OnReminderClick(base::WeakPtr<Window> sender,
     return;
   const auto alive = target->GetWeakPtr();
   if (show_event) {
+    // The tab can change or close when it becomes active.
+    const GURL event("https://calendar.google.com/calendar/u/" +
+                     CalendarSlot(tab) + "/r/eventedit/" + event_id);
+    const auto contents = tab->GetContents()->GetWeakPtr();
     ActivateInWindow(target, tab);
-    if (!event_id.empty()) {
-      tab->GetContents()->GetController().LoadURL(
-          GURL("https://calendar.google.com/calendar/u/" + CalendarSlot(tab) +
-               "/r/eventedit/" + event_id),
-          content::Referrer(), ui::PAGE_TRANSITION_LINK, std::string());
+    if (!event_id.empty() && contents) {
+      contents->GetController().LoadURL(event, content::Referrer(),
+                                        ui::PAGE_TRANSITION_LINK,
+                                        std::string());
     }
   } else if (meeting_url.is_valid()) {
+    // A locked Space would hide the meeting.
+    auto& spaces = WindowSpaces::From(target);
+    std::string space = spaces.active();
+    if (spaces.Locked(space)) {
+      const auto open = std::ranges::find_if(
+          spaces.all(),
+          [&](const Space& other) { return !spaces.Locked(other.id); });
+      if (open == spaces.all().end()) {
+        OpenLittleWindow(profile.get(), meeting_url, container);
+        return;
+      }
+      space = open->id;
+    }
+    auto insertion = spaces.SetInsertionSpace(space);
     NavigateParams params(target, meeting_url, ui::PAGE_TRANSITION_LINK);
     params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     params.window_action = NavigateParams::WindowAction::kShowWindow;
