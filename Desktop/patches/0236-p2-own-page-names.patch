@@ -1,0 +1,81 @@
+--- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
++++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.cc
+@@ -37,6 +37,8 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+ #include "extensions/common/constants.h"
++#include "open/basics.h"
++#include "open/news.h"
+ #include "open/tab_data.h"
+ #include "ui/base/ui_base_features.h"
+ #include "url/gurl.h"
+@@ -90,6 +92,20 @@ bool ChromeLocationBarModelDelegate::ShouldPreventElision() {
+   return net::IsCertStatusError(GetVisibleSecurityState()->cert_status);
+ }
+ 
++std::u16string ChromeLocationBarModelDelegate::GetDisplayName() const {
++  // Our own pages, by their exact address.
++  GURL url;
++  if (GetURL(&url)) {
++    if (url == GURL(open_desktop::kNewsUrl)) {
++      return u"What\u2019s new";
++    }
++    if (url == GURL(open_desktop::kBasicsUrl)) {
++      return u"Open basics";
++    }
++  }
++  return std::u16string();
++}
++
+ bool ChromeLocationBarModelDelegate::ShouldDisplayURL() const {
+   // Our own blank stands where a window has no tab. It is not a page.
+   if (auto* contents = GetActiveWebContents();
+--- a/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.h
++++ b/chrome/browser/ui/toolbar/chrome_location_bar_model_delegate.h
+@@ -38,6 +38,7 @@ class ChromeLocationBarModelDelegate : public LocationBarModelDelegate {
+   bool GetURL(GURL* url) const override;
+   bool ShouldPreventElision() override;
+   bool ShouldDisplayURL() const override;
++  std::u16string GetDisplayName() const override;
+   security_state::SecurityLevel GetSecurityLevel() const override;
+   net::CertStatus GetCertStatus() const override;
+   std::unique_ptr<security_state::VisibleSecurityState>
+--- a/components/omnibox/browser/location_bar_model_delegate.cc
++++ b/components/omnibox/browser/location_bar_model_delegate.cc
+@@ -59,6 +59,10 @@ bool LocationBarModelDelegate::IsContextualTasksPage() const {
+   return false;
+ }
+ 
++std::u16string LocationBarModelDelegate::GetDisplayName() const {
++  return std::u16string();
++}
++
+ GURL LocationBarModelDelegate::GetContextualTasksInnerFrameURL() const {
+   return GURL();
+ }
+--- a/components/omnibox/browser/location_bar_model_delegate.h
++++ b/components/omnibox/browser/location_bar_model_delegate.h
+@@ -51,6 +51,10 @@ class LocationBarModelDelegate {
+   // in the location bar.
+   virtual bool ShouldDisplayURL() const;
+ 
++  // The name that stands for the address while nobody edits it. Empty for a page
++  // that shows its address.
++  virtual std::u16string GetDisplayName() const;
++
+   // Returns the underlying security level of the page without regard to any
+   // user edits that may be in progress.
+   virtual security_state::SecurityLevel GetSecurityLevel() const;
+--- a/components/omnibox/browser/location_bar_model_impl.cc
++++ b/components/omnibox/browser/location_bar_model_impl.cc
+@@ -71,6 +71,10 @@ std::u16string LocationBarModelImpl::GetURLForDisplay() const {
+     return GetContextualTasksDisplayURL();
+   }
+ 
++  if (auto name = delegate_->GetDisplayName(); !name.empty()) {
++    return name;
++  }
++
+   url_formatter::FormatUrlTypes format_types =
+       url_formatter::kFormatUrlOmitDefaults;
+   if (delegate_->ShouldTrimDisplayUrlAfterHostName()) {

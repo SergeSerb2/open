@@ -266,6 +266,9 @@ def update(p):
     wait_until(lambda: not panel_read(p.browser, p.window, "sidebar", unread), what="no mark after a look")
     wait_until(lambda: p.eval(row["id"], "document.querySelectorAll('.stop > .sail canvas').length") == 3, what="the stops")
     assert p.eval(row["id"], "document.title") == f"What’s new in Open {version}"
+    # The address field shows the page's name, not its technical address.
+    shown = p.call("ui.state", window=p.window)["urlbar"]
+    assert shown["open"] or shown["query"] == "What’s new", shown
     p.picture("news")
     p.call("tab.close", tab=row["id"])
     wait_until(lambda: all(t["id"] != row["id"] for t in p.tabs()),
