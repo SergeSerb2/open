@@ -5,6 +5,7 @@ Run extension_row_flows.py --open-binary /path/to/chrome [flow ...].
 
 import argparse
 import json
+import time
 import traceback
 from pathlib import Path
 
@@ -336,6 +337,51 @@ class Flows:
         self.verify_popup_tabs_query(priv_popup)
         self.call("extensions.close_popup", window=private)
         self.call("window.close", window=private)
+
+    def check_windows_without_sidebar(self):
+        """Popups and web app windows have no sidebar, so they show no extension row."""
+        ext = self.load_ext("plain", "7")
+        self.call("extensions.pin", id=ext, pinned=True)
+        wait_until(lambda: self.row()["visible"] and self.row()["height"] == 34, timeout=10, what="row in the main window")
+
+        def expect_plain(window: int, what: str) -> None:
+            info = next(w for w in self.call("window.list") if w["id"] == window)
+            assert info["kind"] == "popup", info
+            state = self.row(window)
+            assert not state["sidebar_row"] and state["height"] == 0, (what, state)
+            assert not self.layout(window)["regions"].get("extensions_row", {}).get("visible"), what
+            time.sleep(1)
+            assert not self.call("perf.idle_state", window=window)["vsync_enabled"], f"{what} keeps drawing"
+
+        before = {w["id"] for w in self.call("window.list")}
+        active = self.call("ui.state", window=self.window)["content"]["tab"]
+        self.call("page.eval", target={"surface": "page", "tab": active},
+                  js=f"window.open('{self.fixtures.url('p/small')}', '', 'popup,width=500,height=400'); true")
+        popup = wait_until(lambda: {w["id"] for w in self.call("window.list")} - before, timeout=10, what="popup").pop()
+        expect_plain(popup, "popup")
+        self.call("window.close", window=popup)
+
+        self.browser.extra_args.append(f"--app={self.fixtures.url('p/web-app')}")
+        self.browser.quit()
+        self.browser.relaunch()
+        app = wait_until(lambda: [w["id"] for w in self.call("window.list") if w["kind"] == "popup"],
+                         timeout=15, what="web app window")[0]
+        assert ext in [e["id"] for e in self.call("extensions.list")]
+        expect_plain(app, "web app window")
+
+    def check_import_page_is_idle(self):
+        """A pinned extension must not start an endless layout below the Import page."""
+        ext = self.load_ext("idle", "1")
+        self.call("extensions.pin", id=ext, pinned=True)
+        wait_until(lambda: self.row()["visible"], timeout=10, what="row before Import")
+        self.call("welcome.import", window=self.window)
+        wait_until(lambda: self.call("welcome.state", window=self.window)["active"], timeout=10, what="Import page")
+        wait_until(lambda: not self.call("perf.idle_state", window=self.window)["vsync_enabled"],
+                   timeout=15, what="Import page at rest")
+        for _ in range(4):
+            time.sleep(0.5)
+            assert not self.call("perf.idle_state", window=self.window)["vsync_enabled"], "Import page keeps drawing"
+        assert not self.row()["visible"], "extension row under the Import page"
 
 
 def main():

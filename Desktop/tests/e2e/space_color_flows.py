@@ -256,6 +256,7 @@ def main():
         home, saved_theme, second, second_theme = exercise(browser, fixtures, args.out_dir)
 
         # The saved themes survive a restart.
+        browser.quit()
         browser.relaunch()
         window = browser.call("window.list")[0]["id"]
         wait_until(

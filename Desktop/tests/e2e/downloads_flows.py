@@ -1336,6 +1336,41 @@ class Flows:
         finally:
             gate.release_all()
 
+    def check_running_download_survives_removal(self):
+        """Removing a selection from the list leaves a running download alone."""
+        gate = self.dl.gate("keepme")
+
+        def rows():
+            return self.call(
+                "page.eval",
+                target={"surface": "library", "window": self.window},
+                js="[...document.querySelectorAll('.download-row')].map(r => [r.dataset.state, r.dataset.selected])",
+            )
+
+        try:
+            self.start_download("/fast/doneone", "doneone.bin")
+            wait_until(lambda: self.dl.fast_completed_count("doneone") == 1, timeout=10, what="first download served")
+            self.start_download("/slow/keepme", "keepme.bin")
+            wait_until(lambda: gate.started.is_set(), timeout=10, what="slow download started")
+            self.call("library.toggle", window=self.window, tab="downloads")
+            wait_until(lambda: sorted(r[0] for r in rows()) == ["complete", "in_progress"],
+                       timeout=10, what="both downloads in the Library")
+            for state in ("complete", "in_progress"):
+                self.call(
+                    "input.click", window=self.window, modifiers=["Accel"],
+                    target={"surface": "library", "selector": f".download-row[data-state='{state}'] .row-main"},
+                )
+            wait_until(lambda: [r[1] for r in rows()] == ["true", "true"], timeout=5, what="both rows selected")
+            self.call("input.click", window=self.window,
+                      target={"surface": "library", "selector": ".selection-delete-btn"})
+            wait_until(lambda: [r[0] for r in rows()] == ["in_progress"], timeout=5,
+                       what="only the running download is left")
+            gate.release_all()
+            wait_until(lambda: [r[0] for r in rows()] == ["complete"], timeout=15,
+                       what="the running download finishes")
+        finally:
+            gate.release_all()
+
 
 def main() -> int:
     flows = {

@@ -1230,7 +1230,7 @@ function buildPanesOnce(): void {
     calCard.appendChild(el('div', 'card-title', 'Google Calendar'));
     const calRow = makeToggleRow(
         'integrations-calendar',
-        'Google Calendar',
+        'Show meetings from Google Calendar',
         'Reads today’s events from your Google Calendar session and keeps them on this computer.',
         'calendar_enabled');
     calRow.id = 'row-integrations-calendar';
@@ -1267,7 +1267,7 @@ function buildPanesOnce(): void {
     ghCard.appendChild(el('div', 'card-title', 'GitHub'));
     const ghRow = makeToggleRow(
         'integrations-github',
-        'GitHub',
+        'Show pull requests and issues from GitHub',
         'Reads your pull requests and issues from your GitHub session and keeps them on this computer.',
         'github_enabled');
     ghRow.id = 'row-integrations-github';
