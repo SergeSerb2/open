@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from apps import BASE, INSTALLED, PINS, bundle
+from apps import BASE, INSTALLED, PINS, bundle, verify
 from fixtures import SUITES, prepare
 
 METRICS = ("cold", "warm", "navigation", "control", "memory1", "memory10", "memory30",
@@ -61,10 +61,10 @@ def schedule(args):
     return dict(seed=args.seed, rounds=args.rounds, code=code_id(), jobs=jobs)
 
 
-def attempt(job, path, locked, *, night=False):
+def attempt(job, path, locked, *, warmup=None):
     import mac
     sample = dict(job, invalid=[], status="INVALID")
-    if night:
+    if warmup is not None:
         users = mac.cpu_users()
         sample.update(top_cpu=users[:12], scanners=mac.scanners(users))
         if mac.scanning(users):
@@ -80,8 +80,13 @@ def attempt(job, path, locked, *, night=False):
                       build=meta["CFBundleVersion"], executable=meta["CFBundleExecutable"],
                       macOS=platform.mac_ver()[0], os_build=mac.output("sw_vers", "-buildVersion"),
                       model=mac.output("sysctl", "-n", "hw.model"))
+        if warmup is not None and (warmup["status"] != "READY" or any(
+                sample[key] != warmup[key] for key in ("app", "browser", "version", "build"))):
+            raise RuntimeError("Browser differs from the uncounted launch")
         if not sample["invalid"]:
             from measure import measure, qualify
+            if job["browser"] in PINS:
+                verify(app)
             time.sleep(10)
             if qualify(sample, "second_preflight"):
                 measure(app, sample, SUITE_DIR)

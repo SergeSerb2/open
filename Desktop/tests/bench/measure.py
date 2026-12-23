@@ -9,7 +9,6 @@ import time
 from pathlib import Path
 
 import mac
-from apps import PINS, verify
 from drivers import Chromium, SIZE, Zen, configure, wait_for
 from fixtures import Site, SUITES, suite_root
 
@@ -211,8 +210,6 @@ def qualify(sample, key):
 
 def measure(app, sample, suites):
     metric = sample["metric"]
-    if sample["browser"] in PINS:
-        verify(app)
     if metric == "disk":
         if not qualify(sample, "at_measurement"):
             return
