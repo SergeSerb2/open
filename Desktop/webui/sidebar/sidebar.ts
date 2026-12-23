@@ -285,6 +285,19 @@ const {render, moveSelected} = mountSidebar(root, {
 watchHolds(sidebar);
 page.moveSelected.addListener(moveSelected);
 
+// An offer comes once, so it counts only when a person can see it. A concealed
+// sidebar draws it out of sight.
+let offer = '';
+let shownOffer = '';
+function reportOffer() {
+  if (offer && offer !== shownOffer && document.visibilityState === 'visible' &&
+      !document.documentElement.hasAttribute('concealed')) {
+    shownOffer = offer;
+    sidebar.integrationOfferShown(offer);
+  }
+}
+document.addEventListener('visibilitychange', reportOffer);
+
 let canRename = false;
 let calendarTabs: string[] = [];
 let pills: string[] = [];
@@ -544,6 +557,8 @@ page.showSidebar.addListener(model => {
                      {duration: 600, easing: 'ease-out'});
   }
   if (changed) window.dispatchEvent(new Event('OpenSpaceLockChanged'));
+  offer = model.integrationOffer;
+  reportOffer();
   updatePanel(model.calendarPrompt);
   calendar.update(model.calendarContexts, pills, calendarAnchor, model.calendarReminderMinutes,
       model.calendarReminders);
@@ -582,6 +597,7 @@ page.setImplicitHover.addListener(hover => root.toggleAttribute('implicit-hover'
 page.setPresentation.addListener((card, concealed) => {
   document.documentElement.toggleAttribute('card', card);
   document.documentElement.toggleAttribute('concealed', concealed);
+  reportOffer();
 });
 page.setFrameGeometry.addListener((top, height) => {
   if (height > 0) {

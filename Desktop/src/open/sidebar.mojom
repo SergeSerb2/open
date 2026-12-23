@@ -317,6 +317,8 @@ interface Sidebar {
   RenameTab(string id, string text) => (bool accepted);
   Calendar(string id, string action);
   RespondIntegrationOffer(string service, bool accept);
+  // The offer is on screen for the first time.
+  IntegrationOfferShown(string service);
 FetchAgenda(string id, string dates, string zone) => (string status, string html);
   OpenEvent(string id, string event_id);
   OpenMeeting(string id, string meeting_url);

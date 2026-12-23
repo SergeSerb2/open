@@ -47,6 +47,7 @@ std::optional<FolderMetadata> GetMetadata(Profile* profile,
 std::optional<std::string> GetItemSublabel(
     Profile* profile,
     const std::string& composite_item_id);
+bool HasPullRequests(Profile* profile);
 bool Exists(const std::string& folder_id);
 bool Refresh(const std::string& folder_id,
              base::OnceCallback<void(bool)> done);

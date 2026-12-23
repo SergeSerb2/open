@@ -431,7 +431,9 @@ class SidebarUI::Handler
     if (auto* store = SidebarStore::For(window_->GetProfile());
         store && spaces().synced())
       model->notice = store->Notice();
-    model->integration_offer = PendingIntegrationOffer(window_->GetProfile());
+    // "Turn On" adds to the sidebar, so the offer waits until that is possible.
+    if (!model->loading && !Refuses() && !spaces().Locked(spaces().active()))
+      model->integration_offer = PendingIntegrationOffer(window_->GetProfile());
     const auto update = updates::GetStatus();
     model->update_ready = update.ready;
     model->update_overdue = update.overdue;
@@ -685,12 +687,12 @@ class SidebarUI::Handler
   }
   void RespondIntegrationOffer(const std::string& service,
                                bool accept) override {
-    if (!window_)
-      return;
-    if (service == "google_calendar" || service == "github") {
-      open_desktop::RespondIntegrationOffer(window_->GetProfile(), service,
-                                            accept);
-    }
+    if (window_ && !Refuses() && !spaces().Locked(spaces().active()))
+      open_desktop::RespondIntegrationOffer(window_.get(), service, accept);
+  }
+  void IntegrationOfferShown(const std::string& service) override {
+    if (window_)
+      open_desktop::IntegrationOfferShown(window_->GetProfile(), service);
   }
   // Fetch only the signed-in account and agenda for this exact anchor.
   // Never pass the account page or its credentials to the WebUI.

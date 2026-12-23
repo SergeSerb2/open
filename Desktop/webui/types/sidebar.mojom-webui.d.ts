@@ -305,6 +305,7 @@ export interface SidebarRemote {
   renameTab(id: string, text: string): Promise<{ accepted: boolean }>;
   calendar(id: string, action: string): void;
   respondIntegrationOffer(service: string, accept: boolean): void;
+  integrationOfferShown(service: string): void;
   fetchAgenda(id: string, dates: string, zone: string): Promise<{ status: string; html: string }>;
   openEvent(id: string, eventId: string): void;
   openMeeting(id: string, meetingUrl: string): void;

@@ -957,6 +957,12 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       RefreshFolder(id, base::DoNothing());
   }
 
+  bool HasPullRequests() const {
+    return std::ranges::any_of(entries_, [](const auto& entry) {
+      return entry.second->type == "github:pull-requests";
+    });
+  }
+
   void OnSpacesUnlocked() {
     std::vector<std::string> ids;
     for (const auto& [id, entry] : entries_) {
@@ -1628,6 +1634,10 @@ void OnFolderDeleted(Profile* profile, const std::string& folder_id) {
 
 void OnGitHubSignIn(Profile* profile, const std::string& container) {
   LiveFoldersService::From(profile).OnGitHubSignIn(container);
+}
+
+bool HasPullRequests(Profile* profile) {
+  return LiveFoldersService::From(profile).HasPullRequests();
 }
 
 void OnSpacesUnlocked(Profile* profile) {

@@ -508,7 +508,11 @@ class OpenTabData {
 // First-visit integration offers, tracked once per service and Profile.
 // Always empty in Private (Off-The-Record) profiles.
 std::string PendingIntegrationOffer(Profile* profile);
-void RespondIntegrationOffer(Profile* profile,
+// A person saw the offer. It does not come again after a restart.
+void IntegrationOfferShown(Profile* profile, const std::string& service);
+// "Turn On" also pins the visited Calendar tab, or creates a folder of pull
+// requests in the active Space of `window`.
+void RespondIntegrationOffer(BrowserWindowInterface* window,
                              std::string_view service,
                              bool accept);
 
