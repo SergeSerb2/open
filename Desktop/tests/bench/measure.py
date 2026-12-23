@@ -86,7 +86,7 @@ def check_driver(driver, count):
 @contextlib.contextmanager
 def launch(app, profile, site, sample, startup):
     url = site.url + "front"
-    args, prefs = configure(sample["browser"], profile, url, sample["metric"] == "hidden")
+    args, prefs = configure(sample["browser"], profile, url, sample["metric"] == "hidden", app)
     sample["settings"] = {"args": args, "prefs": prefs}
     binary = app / "Contents/MacOS" / sample["executable"]
     old = set(mac.processes())

@@ -1,4 +1,5 @@
 """CDP and Marionette drive only the instance started for this sample."""
+import configparser
 import json
 import socket
 import time
@@ -16,12 +17,19 @@ ZEN_PREFS = {
 }
 
 
-def configure(browser, profile, url, hidden):
+def configure(browser, profile, url, hidden, app):
     prefs = {}
     if browser in ("zen", "floorp"):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             prefs = dict(ZEN_PREFS, **{"marionette.port": sock.getsockname()[1]})
+        if browser == "zen":
+            # What Zen writes after its welcome. Without it each fresh profile
+            # opens the window that belongs to an update.
+            ini = configparser.ConfigParser()
+            ini.read(app / "Contents/Resources/application.ini")
+            prefs["zen.updates.last-build-id"] = ini["App"]["BuildID"]
+            prefs["zen.updates.last-version"] = ini["App"]["Version"]
         if browser == "floorp":
             del prefs["zen.welcome-screen.seen"]
             prefs["startup.homepage_welcome_url"] = ""
