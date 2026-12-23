@@ -20,7 +20,10 @@ interface Schedule {
 }
 
 const minute = 60000;
+const hour = 60 * minute;
 const clock = new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit'});
+const hourLabel = new Intl.DateTimeFormat(undefined, {hour: 'numeric'});
+const dayLabel = new Intl.DateTimeFormat(undefined, {weekday: 'short', month: 'short', day: 'numeric'});
 const meetingHost =
     /^(?:meet\.google\.com|(?:[a-z0-9-]+\.)?zoom\.us|teams\.microsoft\.com|teams\.live\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si|whereby\.com|hangouts\.google\.com)$/i;
 
@@ -63,27 +66,19 @@ function findMeetingUrl(row: Element): string {
   return '';
 }
 
-function videoIcon(): SVGSVGElement {
+const videoPath = 'M3.25 4h5.5a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5h-5.5a1.5 1.5 0 0 1-1.5-1.5v-5' +
+    'a1.5 1.5 0 0 1 1.5-1.5zM10.25 7l4-2.25v6.5l-4-2.25z';
+const plusPath = 'M8 3.25v9.5M3.25 8h9.5';
+const closePath = 'M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5';
+
+function icon(shape: string): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('width', '14');
-  svg.setAttribute('height', '14');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.5');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
-  const body = document.createElementNS(ns, 'rect');
-  body.setAttribute('x', '1.75');
-  body.setAttribute('y', '4');
-  body.setAttribute('width', '8.5');
-  body.setAttribute('height', '8');
-  body.setAttribute('rx', '1.5');
-  const lens = document.createElementNS(ns, 'path');
-  lens.setAttribute('d', 'M10.25 7l4-2.25v6.5l-4-2.25z');
-  svg.append(body, lens);
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', shape);
+  svg.append(path);
   return svg;
 }
 
@@ -141,6 +136,12 @@ function parseAgenda(html: string, day: Date): Appointment[] {
     });
   }
   return [...unique.values()].sort((a, b) => a.start - b.start);
+}
+
+// The timed event that runs now or starts next.
+function nearest(events: Appointment[], now: number): Appointment|undefined {
+  return events.filter(e => !e.allDay && e.end > now)
+      .sort((a, b) => Math.abs(a.start - now) - Math.abs(b.start - now))[0];
 }
 
 export class Calendar {
@@ -236,7 +237,7 @@ export class Calendar {
 
   private render() {
     for (const badge of document.querySelectorAll('.calendar-countdown')) {
-      badge.parentElement!.removeAttribute('countdown');
+      badge.closest('[role=tab]')?.removeAttribute('countdown');
       badge.remove();
     }
     const now = Date.now();
@@ -244,8 +245,7 @@ export class Calendar {
     for (const [id, key] of Object.entries(this.contexts)) {
       const tab = this.findTab(id);
       const events = this.schedules.get(key)?.events ?? [];
-      const next = events.filter(e => !e.allDay && e.end > now)
-          .sort((a, b) => Math.abs(a.start - now) - Math.abs(b.start - now))[0];
+      const next = nearest(events, now);
       if (!tab || !next || !this.pills.includes(id) || tab.hasAttribute('changed-url')) {
         continue;
       }
@@ -259,7 +259,8 @@ export class Calendar {
       const badge = document.createElement('span');
       badge.className = 'calendar-countdown';
       badge.textContent = essential ? when : next.title + ' ' + when;
-      tab.append(badge);
+      const label = essential ? tab : tab.querySelector('[data-open=tab-label-container]') ?? tab;
+      label.append(badge);
       tab.setAttribute('countdown', '');
     }
     const key = this.contexts[this.anchor];
@@ -267,96 +268,146 @@ export class Calendar {
     if (!key || !anchor) {
       return;
     }
+    this.renderCard(key, anchor, now);
+  }
+
+  private renderCard(key: string, anchor: HTMLElement, now: number) {
     const schedule = this.schedules.get(key)!;
     const panel = this.panel;
+    // The card is drawn again while it is open. Keep the keyboard's place.
+    const focused = panel.contains(document.activeElement) ?
+        (document.activeElement as HTMLElement).dataset['key'] : undefined;
+    const scrolled = panel.scrollTop;
     panel.replaceChildren();
-    const button = (label: string, click: () => void, parent = panel) => {
-      const control = document.createElement('button');
-      control.textContent = label;
+
+    const add = (parent: HTMLElement, tag: string, name: string, text = '') => {
+      const element = document.createElement(tag);
+      element.className = name;
+      element.textContent = text;
+      parent.append(element);
+      return element;
+    };
+    const button = (parent: HTMLElement, name: string, id: string, label: string, click: () => void) => {
+      const control = add(parent, 'button', name, label) as HTMLButtonElement;
+      control.type = 'button';
+      control.dataset['key'] = id;
       control.onclick = click;
-      parent.append(control);
+      return control;
+    };
+    const iconButton = (parent: HTMLElement, name: string, id: string, label: string, shape: string,
+                        click: () => void) => {
+      const control = button(parent, name, id, '', click);
+      control.append(icon(shape));
+      control.setAttribute('aria-label', label);
+      control.title = label;
       return control;
     };
     const open = (eid: string) => this.sidebar.openEvent(this.anchor, eid);
-    const joinButton = (event: Appointment, parent: HTMLElement) => {
-      const join = document.createElement('button');
-      join.type = 'button';
-      join.className = 'calendar-join';
-      join.setAttribute('aria-label', `Join ${event.title}`);
-      join.title = `Join ${event.title}`;
-      join.append(videoIcon(), 'Join');
-      join.onclick = e => {
-        e.stopPropagation();
-        this.sidebar.openMeeting(this.anchor, event.meetingUrl);
-      };
-      parent.append(join);
-      return join;
-    };
+    const idOf = (event: Appointment) => (event.eid || event.title) + '|' + event.start;
+    const span = (event: Appointment) => clock.format(event.start) + ' – ' + clock.format(event.end);
+
+    const head = add(panel, 'header', 'calendar-head');
+    add(head, 'span', 'calendar-today', 'Today');
+    add(head, 'span', 'calendar-date', dayLabel.format(now));
+    if (schedule.status !== 'sign-in') {
+      iconButton(head, 'calendar-tool', 'new', 'New event', plusPath, () => open(''));
+    }
+    iconButton(head, 'calendar-tool', 'close', 'Close', closePath,
+        () => this.sidebar.calendar(this.anchor, 'close'));
+
+    const events = schedule.events.filter(event => event.end > now);
+    const next = nearest(events, now);
     if (schedule.status === 'sign-in') {
-      button('Sign in to Google Calendar', () => open('home'));
+      add(panel, 'p', 'calendar-note', 'Sign in to see your events here.');
+      button(panel, 'calendar-main', 'sign-in', 'Sign in to Google Calendar', () => open('home'));
     } else if (schedule.status === 'failed') {
-      panel.textContent = 'Could not refresh Calendar';
-      button('Retry', () => this.fetch(this.anchor, key));
-    } else if (schedule.status === 'loading') {
-      panel.textContent = 'Loading calendar…';
-    } else {
-      panel.textContent = schedule.events.length ? 'Today' : 'No upcoming events';
-      button('New event', () => open(''));
+      const row = add(panel, 'div', 'calendar-failed');
+      add(row, 'span', 'calendar-note', 'Could not refresh');
+      button(row, 'calendar-retry', 'retry', 'Try Again', () => void this.fetch(this.anchor, key));
+    } else if (!events.length) {
+      add(panel, 'p', 'calendar-note',
+          schedule.status === 'loading' ? 'Loading your events…' : 'Nothing else today');
     }
+
+    for (const event of events.filter(event => event.allDay)) {
+      const row = button(panel, 'calendar-row', idOf(event), '', () => open(event.eid || 'home'));
+      add(row, 'span', 'calendar-row-title', event.title);
+      add(row, 'span', 'calendar-row-time', 'All day');
+    }
+
+    if (next) {
+      const card = add(panel, 'section', 'calendar-next');
+      const delta = Math.ceil((next.start - now) / minute);
+      const when = delta <= 0 ? 'Now, until ' + clock.format(next.end) :
+          delta <= 60 ? 'In ' + delta + ' min, ' + clock.format(next.start) : span(next);
+      add(card, 'span', 'calendar-when', when);
+      button(card, 'calendar-next-title', 'next', next.title, () => open(next.eid || 'home')).title = span(next);
+      if (next.meetingUrl) {
+        const join = iconButton(card, 'calendar-main calendar-join', 'join', 'Join ' + next.title, videoPath,
+            () => this.sidebar.openMeeting(this.anchor, next.meetingUrl));
+        join.append('Join');
+      }
+    }
+
+    // The timeline is as long as the next six hours need.
     const start = new Date(now).setMinutes(0, 0, 0);
-    const end = start + 360 * minute;
-    const grid = document.createElement('div');
-    grid.className = 'calendar-hours';
-    for (let hour = 0; hour < 6; hour++) {
-      const tick = document.createElement('div');
-      tick.textContent = clock.format(start + hour * 60 * minute);
-      grid.append(tick);
-    }
-    const columns: number[] = [];
-    const blocks: HTMLElement[] = [];
-    for (const event of schedule.events) {
-      const click = () => open(event.eid || 'home');
-      if (event.allDay || event.start >= end || event.end <= start) {
-        if (event.meetingUrl) {
-          const row = document.createElement('div');
-          row.className = 'calendar-event-row';
-          button((event.allDay ? '' : clock.format(event.start) + ' ') + event.title, click, row);
-          joinButton(event, row);
-          panel.append(row);
-        } else {
-          button((event.allDay ? '' : clock.format(event.start) + ' ') + event.title, click);
+    const timed = events.filter(event => !event.allDay);
+    const shown = timed.filter(event => event.start < start + 6 * hour);
+    const last = Math.max(...shown.map(event => event.end), start + 3 * hour);
+    const hours = Math.min(6, Math.ceil((last - start) / hour));
+    const end = start + hours * hour;
+    if (shown.length) {
+      const grid = add(panel, 'div', 'calendar-hours');
+      for (let index = 0; index < hours; index++) {
+        add(add(grid, 'div', 'calendar-hour'), 'span', 'calendar-hour-label',
+            hourLabel.format(start + index * hour));
+      }
+      const line = add(grid, 'div', 'calendar-now');
+      const place = (time: number) => (time - start) / (end - start) * 100 + '%';
+      line.style.top = place(now);
+      // Events that overlap share the width. All others have it for themselves.
+      let columns: number[] = [];
+      let group: HTMLElement[] = [];
+      const share = () => group.forEach(
+          block => block.style.setProperty('--columns', String(columns.length)));
+      for (const event of shown) {
+        if (columns.every(until => until <= event.start)) {
+          share();
+          columns = [];
+          group = [];
         }
-        continue;
+        let column = columns.findIndex(until => until <= event.start);
+        if (column === -1) {
+          column = columns.length;
+        }
+        columns[column] = event.end;
+        const block = add(grid, 'div', 'calendar-block');
+        group.push(block);
+        block.toggleAttribute('tall', Math.min(end, event.end) - Math.max(start, event.start) >= 50 * minute);
+        const top = Math.max(start, event.start);
+        block.style.top = place(top);
+        block.style.height = (Math.min(end, event.end) - top) / (end - start) * 100 + '%';
+        block.style.setProperty('--column', String(column));
+        button(block, 'calendar-block-open', 'block ' + idOf(event), event.title,
+            () => open(event.eid || 'home')).title = event.title + ', ' + span(event);
+        if (event.meetingUrl && event !== next) {
+          iconButton(block, 'calendar-block-join', 'join ' + idOf(event), 'Join ' + event.title, videoPath,
+              () => this.sidebar.openMeeting(this.anchor, event.meetingUrl));
+        }
       }
-      let column = columns.findIndex(until => until <= event.start);
-      if (column === -1) {
-        column = columns.length;
-      }
-      columns[column] = event.end;
-      const block = document.createElement('div');
-      block.className = 'calendar-block';
-      const openBtn = button(event.title, click, block);
-      openBtn.className = 'calendar-block-open';
-      openBtn.title = clock.format(event.start) + ' – ' + clock.format(event.end);
-      if (event.meetingUrl) {
-        joinButton(event, block);
-      }
-      const top = Math.max(start, event.start);
-      block.style.top = (top - start) / (end - start) * 100 + '%';
-      block.style.height = (Math.min(end, event.end) - top) / (end - start) * 100 + '%';
-      block.style.setProperty('--column', String(column));
-      grid.append(block);
-      blocks.push(block);
+      share();
     }
-    if (schedule.status === 'events' || blocks.length) {
-      grid.style.setProperty('--columns', String(Math.max(1, columns.length)));
-      const line = document.createElement('hr');
-      line.style.top = (now - start) / (end - start) * 100 + '%';
-      grid.append(line);
-      panel.append(grid);
+    for (const event of timed.filter(event => !shown.includes(event) && event !== next)) {
+      const row = button(panel, 'calendar-row', idOf(event), '', () => open(event.eid || 'home'));
+      add(row, 'span', 'calendar-row-title', event.title);
+      add(row, 'span', 'calendar-row-time', clock.format(event.start));
     }
-    button('Close', () => this.sidebar.calendar(this.anchor, 'close'));
-    panel.style.top = Math.max(0, Math.min(innerHeight - panel.offsetHeight,
-        anchor.getBoundingClientRect().bottom)) + 'px';
+
+    panel.style.top = Math.max(8, Math.min(innerHeight - panel.offsetHeight - 8,
+        anchor.getBoundingClientRect().bottom + 4)) + 'px';
+    panel.scrollTop = scrolled;
+    if (focused) {
+      panel.querySelector<HTMLElement>(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+    }
   }
 }

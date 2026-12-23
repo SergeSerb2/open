@@ -408,15 +408,19 @@ function updatePanel(prompt: boolean) {
   if (!anchor || !prompt) {
     return;
   }
-  panel.textContent = 'Show upcoming Google Calendar events here?';
+  const note = document.createElement('p');
+  note.className = 'calendar-note';
+  note.textContent = 'Show upcoming Google Calendar events here?';
+  panel.replaceChildren(note);
   for (const key of ['Enable', 'Dismiss']) {
     const button = document.createElement('button');
+    button.className = key === 'Enable' ? 'calendar-main' : 'calendar-retry calendar-dismiss';
     button.textContent = key;
     button.onclick = () => calendarAction(key.toLowerCase());
     panel.append(button);
   }
   const bounds = anchor.getBoundingClientRect();
-  panel.style.top = Math.min(innerHeight - panel.offsetHeight, bounds.bottom) + 'px';
+  panel.style.top = Math.min(innerHeight - panel.offsetHeight - 8, bounds.bottom + 4) + 'px';
 }
 
 function importFile(source: string) {

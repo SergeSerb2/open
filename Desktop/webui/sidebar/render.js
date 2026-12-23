@@ -920,7 +920,8 @@ export function mountSidebar(sidebar, actions) {
                 nameEl.removeAttribute("live-folder-animation");
             }
             const resetBtn = find(row, "folder-reset");
-            if (live?.error) {
+            // An open folder says what is wrong in its first row.
+            if (live?.error && data.collapsed) {
                 const tip = liveFolderErrorTooltip(live.error);
                 setAttr(resetBtn, "live-folder-action", data.id);
                 setAttr(resetBtn, "data-error", live.error);

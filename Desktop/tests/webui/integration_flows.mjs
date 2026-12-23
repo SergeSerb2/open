@@ -261,7 +261,15 @@ const flows = {
       });
       await waitFor(page, 'typeof window.send === "function"', 'sidebar loaded');
 
-      const now = new Date();
+      // It is always 10:12, so that no event falls on tomorrow.
+      await page.evaluate(`(() => {
+        const Real = Date, shift = new Real().setHours(10, 12, 0, 0) - Real.now();
+        globalThis.Date = class extends Real {
+          constructor(...args) { if (args.length) super(...args); else super(Real.now() + shift); }
+          static now() { return Real.now() + shift; }
+        };
+      })()`);
+      const now = new Date(new Date().setHours(10, 12, 0, 0));
       const fmt = d => {
         const h = d.getHours();
         const m = String(d.getMinutes()).padStart(2, '0');
@@ -288,6 +296,25 @@ const flows = {
               <td class="event-summary">
                 <a class="event-link" href="/calendar/event?eid=ev-lunch">Team Lunch</a>
               </td>
+            </tr>
+            <tr class="event">
+              <td class="event-time">11:30am - 1pm</td>
+              <td class="event-summary">
+                <a class="event-link" href="/calendar/event?eid=ev-review">Platform review</a>
+                <a href="https://zoom.us/j/123456">Zoom</a>
+              </td>
+            </tr>
+            <tr class="event">
+              <td class="event-time">8am - 9am</td>
+              <td class="event-summary"><a class="event-link" href="/calendar/event?eid=ev-past">Early call</a></td>
+            </tr>
+            <tr class="event">
+              <td class="event-time">All day</td>
+              <td class="event-summary"><a class="event-link" href="/calendar/event?eid=ev-day">Dana is away</a></td>
+            </tr>
+            <tr class="event">
+              <td class="event-time">7pm - 9pm</td>
+              <td class="event-summary"><a class="event-link" href="/calendar/event?eid=ev-dinner">Dinner with the climbing group</a></td>
             </tr>
           </table>
         </div>`;
@@ -343,7 +370,37 @@ const flows = {
       assert.equal(joinInfo.text, 'Join');
       assert.equal(joinInfo.aria, 'Join Design Standup');
       assert.equal(joinInfo.hasSvg, true);
+      const card = await page.evaluate(`(() => {
+        const text = document.querySelector('#calendar-preview').textContent;
+        return {
+          past: text.includes('Early call'),
+          smallJoin: [...document.querySelectorAll('.calendar-block-join')].map(b => b.getAttribute('aria-label')),
+          clipped: [...document.querySelectorAll('#calendar-preview button.calendar-join, .calendar-block-join')].some(b => {
+            const r = b.getBoundingClientRect(), p = b.parentElement.getBoundingClientRect();
+            return r.bottom > p.bottom + 0.5 || r.right > p.right + 0.5;
+          }),
+        };
+      })()`);
+      assert.deepEqual(card, {past: false, smallJoin: ['Join Platform review'], clipped: false});
       await capture(page, 'item3-calendar-join.png');
+
+      // Drawing the open card again keeps the keyboard's place.
+      await page.evaluate(`document.querySelector('.calendar-block-join').focus()`);
+      await page.evaluate(`window.send('showSidebar', ${JSON.stringify(baseSidebarModel({
+        serial: 3,
+        pinned: [{row: calTab}],
+        calendarTabs: ['cal1'],
+        calendarPills: ['cal1'],
+        calendarAnchor: 'cal1',
+        calendarPrompt: false,
+        calendarReminderMinutes: 5,
+        calendarContexts: {cal1: ':0'},
+      }))})`);
+      await sleep(100);
+      assert.equal(await page.evaluate('document.activeElement.getAttribute("aria-label")'), 'Join Platform review');
+      await page.evaluate('document.activeElement.blur()');
+      await page.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'dark'}]});
+      await capture(page, 'item3-calendar-join-dark.png');
 
       await clickCenter(page, '#calendar-preview button.calendar-join');
       await waitFor(
