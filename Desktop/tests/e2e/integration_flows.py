@@ -26,7 +26,7 @@ from urllib.parse import urlparse
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import wait_until
+from protocol import flatten_tree_tabs, wait_until
 from scenarios.p0 import bootstrap_start
 from scenarios.p1 import panel_read
 
@@ -169,7 +169,7 @@ class Flows:
         return self.call("page.eval", target={"surface": "sidebar", "window": window or self.window}, js=js)
 
     def settings_integrations(self) -> None:
-        self.call("settings.open", window=self.window)
+        self.call("settings.open")
         wait_until(
             lambda: bool(panel_read(self.browser, self.window, "settings", "Boolean(document.querySelector('#settings-categories .cat-btn'))")),
             timeout=8, what="settings categories rendered",
@@ -186,17 +186,19 @@ class Flows:
         )
         assert not tabs_has, "Tabs pane still has integration rows"
 
-        self.call("settings.filter", window=self.window, query="GitHub")
-        st = self.call("settings.state", window=self.window)
+        self.call("settings.filter", query="GitHub")
+        st = self.call("settings.state")
         assert any(i["id"] == "integrations-github" for i in st["items"]), st["items"]
-        self.call("settings.filter", window=self.window, query="Calendar")
-        st = self.call("settings.state", window=self.window)
+        self.call("settings.filter", query="Calendar")
+        st = self.call("settings.state")
         assert any(i["id"] == "integrations-calendar" for i in st["items"]), st["items"]
-        self.call("settings.close", window=self.window)
+        self.call("settings.close")
 
     def defaults_and_first_visit_offer(self) -> None:
         # Private window visit must never show an offer.
-        priv = self.call("window.open", private=True)["window"]
+        before = {w["id"] for w in self.call("window.list")}
+        self.call("input.key", window=self.window, chord="Accel+Shift+P")
+        priv = wait_until(lambda: {w["id"] for w in self.call("window.list")} - before, timeout=8, what="private window").pop()
         priv_tab = self.call("tab.open", window=priv, url="https://calendar.google.com/calendar/u/0/r", foreground=True)["tab"]
         self.browser.wait_for_load(priv_tab)
         time.sleep(0.4)
@@ -271,8 +273,8 @@ class Flows:
         self._sb_eval("document.querySelector('#calendar-preview button.calendar-join').click(); true")
         wait_until(
             lambda: any(
-                "meet.google.com/abc-defg-hij" in self.call("tab.get", tab=t)["url"]
-                for t in self.call("tab.list", window=self.window)
+                "meet.google.com/abc-defg-hij" in t["url"]
+                for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))
             ),
             timeout=8, what="Join opened meeting link in a tab",
         )
@@ -285,7 +287,7 @@ class Flows:
             lambda: self.call("live_folder.get", folder=fid)["error"] == "github-no-auth",
             timeout=8, what="GitHub PR folder signed-out error",
         )
-        self.call("folder.toggle", folder=fid)
+        self.call("folder.set_collapsed", folder=fid, collapsed=False)
         wait_until(
             lambda: self._sb_eval(f"document.querySelector('[data-open=folder][data-id=\"{fid}\"] [data-open=live-folder-state-action]')?.textContent?.trim()") == "Sign in to GitHub",
             timeout=5, what="Sign in to GitHub state rendered",
@@ -361,10 +363,13 @@ class Flows:
     def little_window_and_dev_sublabel(self) -> None:
         local_url = f"{self.fixtures.loopback_origin}/p/dev-mode"
         # Little window: no Developer toolbar.
-        little = self.call("little.open", url=local_url)
-        self.browser.wait_for_load(little["tab"], expected_url=local_url)
+        little = self.call("little_window.open", url=local_url)
+        tab = wait_until(
+            lambda: self.call("ui.state", window=little["window"])["content"]["tab"], timeout=8, what="page of the Little window",
+        )
+        self.browser.wait_for_load(tab, expected_url=local_url)
         ui = self.call("ui.state", window=little["window"])
-        assert not (ui.get("developer_toolbar") or {}).get("visible", False), ui
+        assert ui["developer_toolbar_height"] == 0, ui
         self.call("window.close", window=little["window"])
 
         # Normal window: Developer Mode tab shows host name below title in sidebar.

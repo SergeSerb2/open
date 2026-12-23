@@ -150,9 +150,8 @@ bool Valid(const base::DictValue& document) {
       const auto* tab = it->second;
       if (!first)
         first = tab;
-      // An Essential is in no split. The other panes share one place.
-      if (tab->FindString("space")->empty() ||
-          *tab->FindString("space") != *first->FindString("space") ||
+      // All panes share one Space (or all are Essential) and one folder.
+      if (*tab->FindString("space") != *first->FindString("space") ||
           tab->contains("folder") != first->contains("folder") ||
           (tab->contains("folder") &&
            *tab->FindString("folder") != *first->FindString("folder")))

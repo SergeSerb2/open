@@ -714,7 +714,8 @@ export function mountSidebar(sidebar, actions) {
     sidebar.addEventListener("click", event => {
         const target = event.target;
         const button = target.closest('button, [data-open="folder-label"]');
-        const tabId = target.closest('[data-open="tab"]')?.dataset["id"] ?? "";
+        const tabId = (target.closest('[data-open="tab"]') ??
+            target.closest('[data-open="split"]')?.querySelector('[data-open="tab"]'))?.dataset["id"] ?? "";
         switch (button?.dataset["open"]) {
             case "tab-audio": return actions.toggleMute?.(tabId);
             case "tab-close": return actions.close(tabId);
@@ -796,7 +797,9 @@ export function mountSidebar(sidebar, actions) {
     });
     // Middle click closes a tab.
     sidebar.addEventListener("auxclick", event => {
-        const row = event.target.closest('[data-open="tab"]');
+        const target = event.target;
+        const row = target.closest('[data-open="tab"]') ??
+            target.closest('[data-open="split"]')?.querySelector('[data-open="tab"]');
         if (event.button === 1 && row) {
             event.preventDefault();
             actions.close(row.dataset["id"]);
@@ -955,7 +958,7 @@ export function mountSidebar(sidebar, actions) {
             return row;
         };
         const pinnedItem = (item) => (item.kind === "tab" ? tabRow(item, "pinned") : folderRow(item));
-        function grouped(items, renderItem) {
+        function grouped(items, renderItem, essential = false) {
             const nodes = [];
             const groups = new Map();
             for (const item of items) {
@@ -976,6 +979,8 @@ export function mountSidebar(sidebar, actions) {
                 groups.get(group).push(row);
             }
             for (const [group, rows] of groups) {
+                toggle(group, "essential", essential);
+                setAttr(group, "data-count", String(rows.length));
                 place(group, rows);
             }
             return nodes;
@@ -1006,7 +1011,7 @@ export function mountSidebar(sidebar, actions) {
             const users = shown ? [activePage] : pages.filter(page => page.essentials === key);
             const page = users[0];
             resumeTab = !shown && users.every(user => user.resumeTab === page.resumeTab) ? page.resumeTab : null;
-            place(group, (shown ? model.essentials : model.otherEssentials?.get(key) ?? []).map(tab => tabRow(tab, "essential")));
+            place(group, grouped(shown ? model.essentials : model.otherEssentials?.get(key) ?? [], tab => tabRow(tab, "essential"), true));
             toggle(group, "inert", !shown);
             setTheme(group, page.theme);
         }

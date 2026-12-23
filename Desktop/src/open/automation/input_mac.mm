@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "base/command_line.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -17,6 +18,7 @@
 #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "open/chrome_views.h"
 #include "open/overlays.h"
 #include "open/panels.h"
 #include "open/site_control.h"
@@ -321,6 +323,91 @@ base::DictValue SendClick(BrowserWindowInterface* window,
   return DispatchMacClick(
       window->GetWindow()->GetNativeWindow().GetNativeNSWindow(), point, args,
       true);
+}
+
+base::DictValue SendDrag(BrowserWindowInterface* window,
+                         gfx::Point from,
+                         gfx::Point to,
+                         int steps,
+                         bool cancel) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  auto* widget = view ? view->GetWidget() : nullptr;
+  if (!widget || widget->IsClosed())
+    return Error("no_such_window", "Window closed");
+  widget->LayoutRootViewIfNecessary();
+  NSWindow* native = widget->GetNativeWindow().GetNativeNSWindow();
+  NSView* content = native.contentView;
+  auto to_window = [&](gfx::Point p) {
+    NSPoint local = NSMakePoint(
+        p.x(), content.isFlipped ? p.y() : NSHeight(content.bounds) - p.y());
+    return [content convertPoint:local toView:nil];
+  };
+  const NSPoint start_loc = to_window(from);
+  NSEvent* down =
+      [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                         location:start_loc
+                    modifierFlags:0
+                        timestamp:NSProcessInfo.processInfo.systemUptime
+                     windowNumber:native.windowNumber
+                          context:nil
+                      eventNumber:0
+                       clickCount:1
+                         pressure:1];
+  NSView* hit = [content hitTest:[content.superview convertPoint:start_loc
+                                                        fromView:nil]];
+  if (!hit)
+    return Error("not_visible", "No view at drag start");
+  if (hit.acceptsFirstResponder && native.firstResponder != hit)
+    [native makeFirstResponder:hit];
+  base::WeakPtr<BrowserWindowInterface> weak = window->GetWeakPtr();
+  [hit mouseDown:down];
+  if (!weak || widget->IsClosed())
+    return Error("not_visible", "Window closed during drag");
+  for (int i = 1; i <= steps; ++i) {
+    const double t = static_cast<double>(i) / steps;
+    const gfx::Point cur(
+        base::ClampRound(from.x() + (to.x() - from.x()) * t),
+        base::ClampRound(from.y() + (to.y() - from.y()) * t));
+    NSEvent* move =
+        [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
+                           location:to_window(cur)
+                      modifierFlags:0
+                          timestamp:NSProcessInfo.processInfo.systemUptime
+                       windowNumber:native.windowNumber
+                            context:nil
+                        eventNumber:0
+                         clickCount:1
+                           pressure:1];
+    [hit mouseDragged:move];
+    if (!weak || widget->IsClosed())
+      return Error("not_visible", "Window closed during drag");
+  }
+  const auto drag_state = GetSplitPaneDragState(view);
+  if (cancel) {
+    base::DictValue esc;
+    esc.Set("chord", "Escape");
+    DispatchMacKey(native, esc, true);
+    if (!weak || widget->IsClosed())
+      return Error("not_visible", "Window closed during drag");
+  }
+  NSEvent* up =
+      [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+                         location:to_window(to)
+                    modifierFlags:0
+                        timestamp:NSProcessInfo.processInfo.systemUptime
+                     windowNumber:native.windowNumber
+                          context:nil
+                      eventNumber:0
+                       clickCount:1
+                         pressure:0];
+  [hit mouseUp:up];
+  return Success(base::Value(
+      base::DictValue()
+          .Set("lifted", drag_state.active)
+          .Set("dragged", drag_state.dragged_tab)
+          .Set("target", drag_state.target_tab)
+          .Set("picture_width", drag_state.picture_width)
+          .Set("picture_height", drag_state.picture_height)));
 }
 
 base::DictValue MacDialogGeometry(views::Widget* widget) {

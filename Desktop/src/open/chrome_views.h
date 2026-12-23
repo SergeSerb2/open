@@ -2,6 +2,7 @@
 #define OPEN_CHROME_VIEWS_H_
 
 #include <memory>
+#include <string>
 
 #include "base/callback_list.h"
 #include "build/build_config.h"
@@ -110,6 +111,16 @@ void UpdateSplitPaneHeader(views::View* header,
                            bool is_active);
 void SetSplitPaneHeaderTopCorners(views::View* header,
                                   const gfx::RoundedCornersF& radii);
+
+struct SplitPaneDragState {
+  bool active = false;
+  std::string dragged_tab;
+  std::string target_tab;
+  int picture_width = 0;
+  int picture_height = 0;
+};
+bool CancelSplitPaneDrag(BrowserView* browser_view);
+SplitPaneDragState GetSplitPaneDragState(BrowserView* browser_view);
 
 }  // namespace open_desktop
 

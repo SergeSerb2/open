@@ -98,6 +98,7 @@ class Card {
   readonly outer = el("drag-card");
   private readonly box = el("drag-card-box");
   private readonly tab: boolean;
+  private readonly split: boolean;
 
   constructor(row: HTMLElement, count: number, readonly grabX: number, readonly grabY: number,
               readonly width: number, readonly height: number) {
@@ -109,6 +110,7 @@ class Card {
     }
     copy.style.translate = "";
     this.tab = copy.dataset["open"] === "tab";
+    this.split = copy.dataset["open"] === "split";
     this.box.append(copy);
     if (count > 1) {
       this.box.setAttribute("stack", count > 2 ? "3" : "2");
@@ -123,8 +125,14 @@ class Card {
 
   // The size at the pointer: a row in the list, a tile over the Essentials.
   resize(width: number, height: number, essential: boolean): void {
-    if (this.tab) {
-      this.box.firstElementChild!.toggleAttribute("essential", essential);
+    const child = this.box.firstElementChild!;
+    if (this.tab || this.split) {
+      child.toggleAttribute("essential", essential);
+    }
+    if (this.split) {
+      for (const pane of child.querySelectorAll<HTMLElement>('[data-open="tab"]')) {
+        pane.toggleAttribute("essential", essential);
+      }
     }
     this.box.style.width = `${width}px`;
     this.box.style.height = `${height}px`;
@@ -265,7 +273,8 @@ export class TabDrag {
       this.finish();
     }
     const target = event.target as Element;
-    const row = target.closest<HTMLElement>('[data-open="tab"], [data-open="folder-label"]');
+    const row = target.closest<HTMLElement>('[data-open="tab"], [data-open="folder-label"]') ??
+      target.closest<HTMLElement>('[data-open="split"]')?.querySelector<HTMLElement>('[data-open="tab"]') ?? null;
     this.press = row && !target.closest("button, input, [inert]") ? { row, pointer: event.pointerId, x: event.clientX, y: event.clientY } : null;
   }
 
@@ -575,7 +584,7 @@ export class TabDrag {
       this.retarget(null);
       return;
     }
-    const essential = !session.folder && !session.split && y < this.essentialsEnd;
+    const essential = !session.folder && y < this.essentialsEnd;
     if (essential !== this.tiles.isOpen) {
       this.openTiles(essential, animate);
     }
@@ -643,7 +652,7 @@ export class TabDrag {
       if (tile) {
         card.resize(tile.width, tile.height, true);
       } else if (row) {
-        card.resize(session.folder || session.split ? card.width : row.width, session.split ? card.height : row.height, false);
+        card.resize(session.folder ? card.width : row.width, row.height, false);
       }
     }
   }

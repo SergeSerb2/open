@@ -981,6 +981,10 @@ void PaneMotion::Start() {
   }
 
   if (reduced) {
+    if (!arrives && !leaves) {
+      Finish();
+      return;
+    }
     // Nothing moves. New and departing pictures crossfade.
     std::erase_if(items_, [](const Item& item) {
       return !item.ghost && item.from.opacity == item.to.opacity;

@@ -394,7 +394,7 @@ function put(items, target) {
     if (folder?.liveFolder) {
         return "live-folder";
     }
-    if (items.some(item => item.kind === "folder" ? target.section !== "pinned" : target.section === "essential" && item.splitId)) {
+    if (items.some(item => item.kind === "folder" && target.section !== "pinned")) {
         return "unsupported-section";
     }
     if (target.folder && items.some(item => item.id === target.folder || (item.kind === "folder" && findFolder(item.items, target.folder)))) {
@@ -404,7 +404,23 @@ function put(items, target) {
     const essentials = container ? fixture.containers[container] : fixture.essentials;
     const place = target.section === "essential" ? essentials : folder ? folder.items : target.section === "pinned" ? data.pinned : data.tabs;
     const rest = place.filter(item => !ids.has(item.id));
-    if (target.section === "essential" && rest.length + items.length > 12) {
+    const countTiles = (list) => {
+        let n = 0;
+        const splits = new Set();
+        for (const item of list) {
+            if (item.kind === "tab" && item.splitId) {
+                if (!splits.has(item.splitId)) {
+                    splits.add(item.splitId);
+                    n++;
+                }
+            }
+            else {
+                n++;
+            }
+        }
+        return n;
+    };
+    if (target.section === "essential" && countTiles(rest) + countTiles(items) > 12) {
         return "essentials-limit";
     }
     // The default place: new arrivals go to the top of the tabs. Among the pinned

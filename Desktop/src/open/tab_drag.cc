@@ -379,12 +379,22 @@ bool MoveToNewWindow(const Drag& drag, const gfx::Point& point) {
       continue;
     }
     // Every synced window shows the Essentials, so they do not leave.
-    NavigateParams params(created, tab->GetContents()->GetVisibleURL(),
-                          ui::PAGE_TRANSITION_LINK);
-    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
-    params.open_container = data.container();
-    params.open_skip_space_routing = true;
-    Navigate(&params);
+    Panes opened;
+    const std::string layout = tab->IsSplit() ? SplitLayout(tab) : "";
+    for (auto* pane : PanesOf(tab)) {
+      NavigateParams params(created, pane->GetContents()->GetVisibleURL(),
+                            ui::PAGE_TRANSITION_LINK);
+      params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+      params.open_container = OpenTabData::From(pane).container();
+      params.open_skip_space_routing = true;
+      Navigate(&params);
+      if (params.navigated_or_inserted_contents) {
+        opened.push_back(tabs::TabInterface::GetFromContents(
+            params.navigated_or_inserted_contents.get()));
+      }
+    }
+    if (opened.size() >= 2 && !layout.empty())
+      CreateSplit(std::move(opened), layout);
   }
   if (auto* tab = blank.Get();
       tab && tab->GetBrowserWindowInterface() == created && strip->count() > 1)
@@ -659,6 +669,8 @@ std::string OpenAt(Window* window,
   // Before a page loads, not after it.
   if (essential &&
       urls.size() + std::ranges::count_if(SidebarTabs(window), [&](auto* tab) {
+        if (tab->IsSplit() && SplitPanes(tab).front() != tab)
+          return false;
         const auto& data = OpenTabData::From(tab);
         return data.kind() == TabKind::kEssential &&
                (!spaces.separate_essentials() ||

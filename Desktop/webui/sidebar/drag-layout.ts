@@ -53,6 +53,7 @@ export interface Dragged {
 
 const nameOf = (element: Element): string => (element as HTMLElement).dataset["open"] ?? "";
 const idOf = (element: Element): string => (element as HTMLElement).dataset["id"] ?? "";
+const tileId = (element: Element): string => nameOf(element) === "split" ? idOf(element.firstElementChild!) : idOf(element);
 
 const kMs = 180;
 const kEase = "cubic-bezier(0.2, 0, 0, 1)";
@@ -361,8 +362,8 @@ export class TileLayout {
     this.reset();
     this.group = group;
     const all = [...group.children] as HTMLElement[];
-    this.tiles = all.filter(tile => !ids.has(idOf(tile)));
-    const dragged = all.filter(tile => ids.has(idOf(tile)));
+    this.tiles = all.filter(tile => !ids.has(tileId(tile)));
+    const dragged = all.filter(tile => ids.has(tileId(tile)));
     this.own = dragged.length > 0;
     this.first = this.own ? all.indexOf(dragged[0]!) : -1;
     if (this.own && all.indexOf(dragged.at(-1)!) - this.first !== dragged.length - 1) {
@@ -424,7 +425,7 @@ export class TileLayout {
       kind: "tile", index, home: index === this.first,
       target: {
         section: "essential", space: null, folder: null,
-        neighbor: idOf(next ?? this.tiles.at(-1) ?? this.group!) || null, before: next !== undefined,
+        neighbor: tileId(next ?? this.tiles.at(-1) ?? this.group!) || null, before: next !== undefined,
       },
     };
   }

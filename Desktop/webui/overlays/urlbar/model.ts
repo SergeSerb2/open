@@ -40,6 +40,8 @@ const kIdGlyphs: Record<string, Glyph> = {
   'change-space-color': 'drop',
   'library': 'library',
   'new-split-view': 'split',
+  'split-view-swap-next': 'split',
+  'split-view-swap-previous': 'split',
   'expand-view': 'expand',
   'expand-folders': 'expand',
   'collapse-folders': 'collapse',
