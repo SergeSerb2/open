@@ -118,6 +118,7 @@ export const tracks = {
   early: [[7, 1], [9.2, .55], [13, 0], [26.6, 0], [26.9, 1], [28.2, .55], [30, 0]],
   high: [[7, .10], [9, .22], [13, .42], [22, .42], [24, .30], [26.9, .10], [28.4, .30], [30, .42]],  // the sun over the edge of the clouds
   night: [[21.9, 0], [23.4, 1], [26.6, 1], [27.7, 0]],
+  white: [[6.84, 0], [6.97, 1], [7.03, 1], [7.42, 0]],         // the way from the dark into the day
   blind: [[7, 2.1], [7.7, 1]],
   lean: [[7, .02], [9, .06], [10.4, .17], [19.0, .16], [19.3, .05], [19.9, .17], [28, .16], [28.9, .05]],
   rolled: [[8.68, 1], [9, 0, 'in']],
@@ -179,11 +180,11 @@ export const titles: Title[] = [
   {from: 9.42, to: 11.0, lines: ['Open.'], small: ['A new browser.'], ink: 'dark', wide: {x: .05, y: .50, size: .205}, tall: {x: .07, y: .74, size: .10}},
   {from: 11.5, to: 12.9, lines: ['Tie down', 'what matters.'], small: ['Pins and folders.'], ink: 'dark', wide: {x: .045, y: .44, size: .084}, tall: {x: .07, y: .76, size: .05}},
   {from: 13.3, to: 14.85, lines: ['One bar', 'for all of it.'], small: ['Tabs, Spaces, search, commands.'], ink: 'dark', wide: {x: .04, y: .44, size: .074}, tall: {x: .07, y: .76, size: .05}},
-  {from: 16.05, to: 17.0, lines: ['Fly side', 'by side.'], small: ['Split View.'], ink: 'dark', wide: {x: .60, y: .44, size: .086}, tall: {x: .07, y: .76, size: .05}},
+  {from: 16.05, to: 17.0, lines: ['Fly side', 'by side.'], small: ['Split View.'], ink: 'dark', wide: {x: .60, y: .46, size: .076}, tall: {x: .07, y: .76, size: .05}},
   {from: 17.5, to: 18.8, lines: ['Look before', 'you land.'], small: ['Peek.'], ink: 'dark', wide: {x: .04, y: .44, size: .074}, tall: {x: .07, y: .76, size: .05}},
   {from: 19.4, to: 20.35, lines: ['Drop the ballast.'], small: ['Compact Mode: only the page.'], ink: 'dark', wide: {x: .05, y: .87, size: .080}, tall: {x: .07, y: .80, size: .05}},
   {from: 20.5, to: 21.8, lines: ['Read it in your language.'], small: ['Translated on your computer.'], ink: 'dark', wide: {x: .05, y: .87, size: .068}, tall: {x: .07, y: .80, size: .05}},
-  {from: 22.15, to: 23.0, lines: ['Bring', 'your crew.'], small: ['Extensions fly with you.'], ink: 'dark', wide: {x: .05, y: .80, size: .090}, tall: {x: .07, y: .20, size: .05}},
+  {from: 22.15, to: 23.0, lines: ['Bring', 'your crew.'], small: ['Extensions fly with you.'], ink: 'dark', wide: {x: .05, y: .75, size: .090}, tall: {x: .07, y: .20, size: .05}},
   {from: 23.8, to: 24.95, lines: ['Agents get', 'their own Space.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: {x: .07, y: .20, size: .05}},
   {from: 25.05, to: 26.75, lines: ['They ask before they', 'buy, send or delete.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: {x: .07, y: .20, size: .05}},
 ];

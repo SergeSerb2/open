@@ -197,7 +197,7 @@ class Film {
     device.into(null, ...size);
     this.finish.use({
       uPicture: this.sum.texture, uBright: this.bright.texture, uWords: name ?? (!m0.outside && title || this.clear), uBloom: m0.outside ? mix(.12, 1.5, m0.night) + m0.early * .22 : mix(1, .35, m0.dawn), uQuiet: m0.outside ? 0 : smooth(4.8, 5.05, m0.bar) * (1 - smooth(5.8, 6, m0.bar)),
-      uAspect: q.width / q.height, uFrame: frame % 97, uIcon: m0.icon, uPlace: place, uPaper: PAPER});
+      uAspect: q.width / q.height, uFrame: frame % 97, uIcon: m0.icon, uWhite: m0.white, uPlace: place, uPaper: PAPER});
     device.fill();
     for (const texture of [title, name]) {
       if (texture) {

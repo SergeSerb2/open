@@ -189,6 +189,7 @@ uniform float uBloom;
 uniform float uAspect;
 uniform float uFrame;
 uniform float uIcon;
+uniform float uWhite;    // the eye comes out of the dark and sees only light
 uniform vec4 uPlace;     // of the icon: middle, half size, corner
 uniform vec3 uPaper;
 uniform float uQuiet;    // less light in the lower left corner, under words
@@ -218,6 +219,7 @@ void main() {
   c *= 1. - .62 * uQuiet * (1. - smoothstep(.35, 1.15, length(vAt * vec2(1.25, 1.6))));
   c = mix(c, c * c * (3. - 2. * c), .22);
   c *= 1. - .20 * smoothstep(.14, .70, dot(o, o) * 1.6) * (1. - uIcon);
+  c = 1. - (1. - c) * (1. - uWhite * vec3(1., .985, .94));
   c = mix(uPaper * (1. - shade * (1. - inside)), c, inside);
   vec4 words = texture(uWords, vec2(vAt.x, 1. - vAt.y));
   c = c * (1. - words.a) + words.rgb;
