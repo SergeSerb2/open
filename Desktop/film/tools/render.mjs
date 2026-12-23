@@ -30,7 +30,7 @@ const server = await serve(page), [width, height] = o.size.split('x').map(Number
 const browser = await launch(`http://127.0.0.1:${server.port}/`, {flags: linux ? ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage'] : []});
 await wait(300);
 const names = ['morning', 'folder', 'calm', 'work', 'split', 'article', 'helper', 'french', 'english', 'crew', 'inn', 'strip', 'bar-0', 'bar-1', 'bar-2', 'bar-3', 'morning-side', 'folder-side'];
-const quality = {width, height, blur: Number(o.blur), sheet: o.fine ? [240, 144] : [192, 112], far: o.fine ? [160, 96] : [96, 64], sky: o.fine ? 1.5 : 2};
+const quality = {width, height, fine: !!o.fine, blur: Number(o.blur), sheet: o.fine ? [240, 144] : [192, 112], far: o.fine ? [160, 96] : [96, 64], sky: o.fine ? 1.5 : 2};
 const busy = () => linux ? Number(readFileSync('/proc/loadavg', 'utf8').split(' ')[0]) : 0;
 const fail = message => {
   console.error(message, browser.errors.join('\n').slice(0, 3000));

@@ -24,6 +24,7 @@ import {Words} from './words.js';
 export interface Quality {
   width: number;
   height: number;
+  fine: boolean;      // the final film: 16 pictures where the eye is fast, 4 everywhere else
   blur: number;       // pictures for each frame while the shutter is open; 0: the timeline decides
   sheet: [number, number];
   far: [number, number];
@@ -116,9 +117,9 @@ class Film {
     if (start === undefined) {
       return cut.titles;
     }
-    const wide = {x: .045, y: .90, size: .066}, tall = {x: .07, y: .115, size: .046};
+    const wide = {x: .045, y: .90, size: .066}, tall = {x: .07, y: .075, size: .044};
     return [...cut.titles, ...facts.map((f, k): Title => ({from: start + slotOf(k)[0] + (k ? .04 : -.04), to: start + slotOf(k)[1] - (k + 1 < facts.length ? 0 : .06), lines: [f.line], ink: 'dark', wide, tall})),
-      {from: start, to: start + slotOf(facts.length - 1)[1] - .06, lines: [], small: [NOTE], note: true, ink: 'dark', wide: {x: .045, y: .955, size: .05}, tall: {x: .07, y: .965, size: .05}}];
+      {from: start, to: start + slotOf(facts.length - 1)[1] - .06, lines: [], small: [NOTE], note: true, ink: 'dark', wide: {x: .045, y: .955, size: .05}, tall: {x: .07, y: .972, size: .05}}];
   }
 
   // The small sails that carry a name and a number.
@@ -220,7 +221,7 @@ class Film {
     device.into(this.sum);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const blur = q.blur || (this.cut.fast.find(f => m0.film >= f.from && m0.film < f.to)?.pictures ?? 1);
+    const fast = this.cut.fast.find(f => m0.film >= f.from && m0.film < f.to)?.pictures, blur = q.blur || (q.fine ? (fast ? 16 : 4) : fast ?? 1);
     for (let i = 0; i < blur; i++) {
       let m = this.now(frame + i / blur * SHUTTER);
       if (m.outside !== m0.outside) {

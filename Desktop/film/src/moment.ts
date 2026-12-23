@@ -15,6 +15,7 @@ export interface Moment extends Values {
   late: number;        // how many bars the comparison has put in
   compare: boolean;    // this cut has a comparison
   tallCut: boolean;
+  wipe: [index: number, way: number]|null;   // a balloon that flies past the lens, from -1 to 1
   time: number;        // seconds
   outside: boolean;
   eye: Eye;
@@ -86,6 +87,12 @@ export function moment(time: number, cut: Cut = cuts.film!): Moment {
   return at(bar, film, time, cut, part.moment ? film - part.at : bar < COMPARE.at || !cut.compare ? bar - COMPARE.at : COMPARE.bars);
 }
 
+const WIPE = .20;   // bars before and after the join
+function wiped(cut: Cut, film: number): Moment['wipe'] {
+  const i = (cut.wipes ?? []).findIndex(at => Math.abs(film - at) < WIPE);
+  return i < 0 ? null : [i, (film - cut.wipes![i]!) / WIPE];
+}
+
 // The world at a bar of the story.
 export function at(bar: number, film: number, time: number, cut: Cut, plus: number): Moment {
   const out = bar >= OUT;
@@ -101,7 +108,7 @@ export function at(bar: number, film: number, time: number, cut: Cut, plus: numb
   const last = prints.findLastIndex(p => p.from <= bar), print = prints[last];
   const before = prints[last - 1]?.page ?? FIRST_PAGE;
   return {
-    ...values, bar, film, plus, late: cut.compare && plus > 0 ? Math.min(plus, COMPARE.bars) : 0, compare: cut.compare, tallCut: cut.shape === 'tall', time, outside: out, eye, flame: fires(burns, bar, time), ask: fires(asks, bar, time + 3), dyes: RAW, next: COLORS,
+    ...values, bar, film, plus, late: cut.compare && plus > 0 ? Math.min(plus, COMPARE.bars) : 0, compare: cut.compare, tallCut: cut.shape === 'tall', wipe: wiped(cut, film), time, outside: out, eye, flame: fires(burns, bar, time), ask: fires(asks, bar, time + 3), dyes: RAW, next: COLORS,
     page: print ? {now: before, next: print.page, print: clamp((bar - print.from) / (print.to - print.from))} : {now: FIRST_PAGE, next: FIRST_PAGE, print: 0},
     bars: typed.findLast(([at]) => at <= bar)?.[1] ?? typed[0]![1],
   };

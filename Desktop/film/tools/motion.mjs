@@ -22,7 +22,9 @@ const steps = eyes.map((e, f) => {
   return !p ? {v: [0, 0, 0], turn: [0, 0, 0]} : {v: sub(e.at, p.at).map(x => x * FPS), turn: sub(e.way, p.way).map(x => x / (2 * e.tall))};
 });
 const a = steps.map((s, f) => f < 2 ? 0 : long(sub(s.v, steps[f - 1].v)) * FPS), t = steps.map((s, f) => f < 2 ? 0 : long(sub(s.turn, steps[f - 1].turn)) * 100);
-const hidden = f => eyes[f].white > .93 && eyes[f - 1]?.white > .5;
+// A join lies in the light or behind the balloon that fills the lens.
+const joined = f => (cut.wipes ?? []).some(at => Math.abs(f - at * 60) < 3);
+const hidden = f => joined(f) || eyes[f].white > .93 && eyes[f - 1]?.white > .5;
 console.log('shot            bars            m/s    m/s2    turn %/frame   change of turn');
 for (const s of cut.shots) {
   const frames = Array.from({length: Math.round((s.to - s.from) * 60)}, (_, i) => Math.round(s.from * 60) + i).filter(f => f >= first && f <= last && f > 1 && !hidden(f));
@@ -50,6 +52,7 @@ const seen = (f, at) => {
 };
 let pops = 0;
 for (let f = first + 1; f <= last; f++) {
+  if (hidden(f)) continue;
   crew.forEach((b, i) => {
     const [p, q] = [all[f - 1][i].at, all[f][i].at], was = p[2] > -100, is = q[2] > -100;
     const jump = Math.hypot(...sub(p, q)), away = Math.hypot(...sub(q, eyes[f].at));
