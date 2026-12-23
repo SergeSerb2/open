@@ -1,0 +1,141 @@
+# Browser comparisons on one Mac
+
+**Open build 68a72401a657 is NOT PUBLISHABLE.** It has DCHECKs on, no official
+build, no PGO and no ThinLTO. See `Desktop/tools/remote/args.gn`. Keep all
+figures out of the film until the optimized build, the controls and every
+browser's setup have been verified on the same quiet machine.
+
+## Run on the M1
+
+Use the visual lane's Python 3.12 environment with `websocket-client` and
+`marionette_driver`. The current M1 copy is in `~/Developer/open-desktop-bench/code`.
+The build queue script is the repository copy already on that machine.
+Check the queue before a long job. Give the build lane priority.
+
+```sh
+cd ~/Developer/open-desktop-bench
+source ~/Developer/open-visual/venv/bin/activate
+export BENCH_HEAVY="$HOME/Developer/open-desktop-builds/loop-65/tools/machine/heavy.sh"
+"$(dirname "$BENCH_HEAVY")/queue.sh"
+python code/bench.py run runs/control-01 chrome control --seed 729
+python code/summary.py runs/control-01
+python code/bench.py run runs/nav-01 open,chrome,zen navigation --seed 2212
+python code/summary.py runs/nav-01
+```
+
+Use a new output directory each time. A single ID works for a diagnostic.
+For comparisons, put **all** browsers in the same command. The plan shuffles
+the browser order in each round and records the seed and the Python source
+digest. Use `--rounds N` to schedule more than five. An absent seed is random.
+Do not pool runs. The summary returns nonzero for fewer than five complete
+rounds or failed controls. It drops the entire matched round when any browser
+or control is missing or invalid. IQR is Q3 minus Q1 with inclusive quartiles.
+
+Setup on a new machine, once per empty destination, uses `python code/bench.py
+prepare` for the suites and `python code/apps.py vivaldi floorp ardia` for
+additional browsers. Both are already staged on the M1. The official browser
+URLs, sizes and available SHA-256 digests are pinned in `downloads.json` from
+the 2026-12-22 comparison research. The folders under `apps/` are never
+overwritten. Both strict `codesign` verification and `spctl` assessment must
+pass before a downloaded browser runs. Do not change quarantine or answer
+permission dialogs. Stop on a permission prompt. Do not sign in. An unexpected
+tab, a missing page, a driver error or a failed geometry check stops further
+attempts for that browser.
+
+## What a sample means
+
+| Metric | Measurement |
+| --- | --- |
+| `cold` | New process, fresh disposable profile. No attempt to evict macOS file caches. |
+| `warm` | Prime a new disposable profile with the local fixture, quit the process, wait two seconds and launch again with that used profile. |
+| `navigation` | Page script supplies a URL to location.assign. Compare performance.timeOrigin + performance.now() across same-origin pages. No driver round trip or address-bar typing in the interval. |
+| `control` | Shuffle two independent baseline arms and a 200 ms server delay in every round. The median gap must fit both IQRs. The delayed median minus the mean of baseline medians must be within one 60 Hz frame of 200 ms. |
+| `memory1`, `memory10`, `memory30` | Sum of physical footprints in bytes after 60 s idle with that many local tabs including the front tab. |
+| `cpu` | One foreground fixture plus ten loaded background fixtures. Settle 60 s, then measure aggregate CPU seconds over 60 s. |
+| `speedometer`, `jetstream`, `motionmark` | Displayed scores from unmodified WebKit Speedometer 3.1, JetStream 3.0 and MotionMark 1.3.1. Release SHAs and selectors are in `fixtures.py`. The server checks clean trees, serves the release files on loopback and records HTTP errors. MotionMark uses the same window as the other rows. Only compare runs with matching detected frame rate. |
+| `disk` | Allocated bundle bytes from du -sk, one bundle per invocation. Includes shipped architectures. Excludes the profile and installer. APFS clones need not consume that much additional space. |
+| `area`, `hidden` | Inner width, height and area in CSS pixels. Open and Zen use their Compact Mode startup preference for hidden and must gain width against a separate default launch. Stock Chrome starts without a visible side panel. |
+
+Launch time starts just before invoking LaunchServices with `open -n`. Poll
+CGWindowList on a separate thread from before dispatch, waiting 5 ms between
+observations. Keep the first layer-zero, nontransparent window for the new
+PID with the exact binary and unique profile argument. The page endpoint is
+receipt of a POST after two requestAnimationFrame callbacks. This gives one
+paint opportunity and includes loopback delivery. It cannot prove physical
+scanout. Never label a fresh-profile start as an empty OS cache.
+
+CDP and Marionette set geometry and manage tabs. The idle fixtures have the
+same origin and contents in every browser. No Open socket, extensions,
+system input or screen pixels are used. Tab creation and switching have no
+timing row because the drivers do different work to create and focus a tab.
+Browser service requests outside the fixtures remain at defaults and are
+uncounted. There is no equivalent low-cost observer across these engines.
+
+## Process accounting and rejection
+
+LaunchServices gives an app a resource coalition. Scan all PIDs with
+`proc_pidinfo(PROC_PIDCOALITIONINFO)` and include the whole resource
+coalition, including launchd-parented XPC services. Reject a pre-existing
+coalition, children or responsible processes outside it, inaccessible members,
+or a mismatch against the kernel's live task count. Record each PID's
+`proc_pid_rusage(RUSAGE_INFO_V0).ri_phys_footprint`. CPU uses the coalition
+cpu_time delta in Mach ticks converted with mach_timebase_info. This includes
+helpers that exit between snapshots. Shared system daemons outside the
+coalition cannot be apportioned reliably. The probes use private macOS ABIs.
+Recheck them after OS changes. See XNU `bsd/sys/proc_info_private.h`,
+`bsd/sys/resource.h` and `osfmk/mach/coalition.h`.
+
+Reject busy attempts before taking a slot. Each remaining sample separately
+acquires the exclusive heavy ticket and `/usr/bin/lockf -k
+/tmp/open-onscreen-e2e.lock`. Require two load1 readings at most 3.5 ten
+seconds apart. Record machine, OS, browser version, settings, power, load,
+pressure and thermal state. Repeat checks around each sample and every five
+seconds in long measurements. Reject abnormal pressure, serious or critical
+thermal state, CPU limits or power changes. Keep raw JSON private. Require
+1440 × 900 on screen, a visible focused fixture and the expected tab count.
+No retry overwrites a result. A failed control rules out a comparison.
+
+## First check, 2026-12-22
+
+**VERIFIED** with `python code/summary.py runs/first runs/check runs/others runs/ardia`
+on MacBookPro18,3, macOS 27.2 (26B123), AC power. Every attempt failed
+preflight before a browser could start. The summary excluded rounds 1–5
+in each directory and returned 1. No Mac median exists.
+
+| Directory | Metric and browser IDs | Load1 | Valid | INVALID |
+| --- | --- | ---: | ---: | ---: |
+| first | navigation, open chrome zen | 28.37 | 0 | 15 |
+| check | control, chrome A B delay | 13.07 | 0 | 15 |
+| others | navigation, aside dia vivaldi floorp | 13.07 | 0 | 20 |
+| ardia | navigation, ardia | 10.95 | 0 | 5 |
+
+**VERIFIED** with `uptime`, `sysctl kern.memorystatus_vm_pressure_level`,
+`ps -Aco pid,etime,%cpu,comm -r` and `queue.sh`. Spot checks between
+19:02 and 19:18 local ranged from load 6.04 to 37.20, pressure 1–2.
+At 19:05 two ffmpeg jobs each used over 180% CPU. At 19:12 mediaanalysisd
+had run for 31 minutes at that point and used 92% CPU in the snapshot.
+At 19:18 the VM used 91% and the build lane was running visible Chromium
+tests. Process ages do not establish continuous CPU use. Nothing was stopped.
+
+**VERIFIED** by `codesign --verify --deep --strict` and
+`spctl --assess --type execute -vv`. Aside, Dia, Vivaldi, Floorp, Orion and
+Ardia passed. Gatekeeper accepted Helium and Brave, but strict signature
+verification rejected com.apple.FinderInfo on nested helpers. Leave both
+untouched. The updated vendor research identifies setup accounts for Aside
+and Dia, so the runner now excludes them from browser launches. Orion lacks
+a verified profile switch. The installed Zen is 1.25.1b. Do not substitute
+results for the newer reference.
+
+**INCONCLUSIVE** for the Mac. A separate Linux headless Chromium diagnostic
+ran the loopback fixtures and all three official suite pages to displayed
+scores. In a five-round pilot with an extra background tab the repeat gap
+was 11.3 ms, above the smaller 6.1 ms IQR. The single-tab diagnostic used
+the harness's control order (seed 729, ten rounds), CDP and a fresh process
+and profile per attempt. Baseline medians were 44.55 and 68.20 ms, IQRs
+25.42 and 30.05 ms. The delayed median was 256.20 ms, a 199.825 ms shift.
+This checks the timing signal only. The VM was noisy and these observations
+do not enter any Mac summary.
+
+**NOT VERIFIED** on a live Mac browser. Startup, navigation, controls,
+viewport, process coverage, scores and disk figures still need a quiet run.
+There is no evidence for a performance ranking or a cause of any loss.
