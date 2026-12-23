@@ -228,7 +228,7 @@ export interface DragPicture {
 // User actions the sidebar sends back to the browser. The browser validates
 // every id against the window (sidebar_ui.cc Find()).
 export interface SidebarActions {
-  activate(tabId: string, toggleSplit?: boolean): void; // mojom Sidebar.Activate
+  activate(tabId: string, toggleSplit?: boolean, toggleSelection?: boolean): void; // mojom Sidebar.Activate
   close(tabId: string): void; // mojom Sidebar.Close
   // mojom Sidebar.MoveItems: any set of tabs, or one folder.
   moveItems(ids: readonly string[], target: MoveTarget): Promise<MoveAnswer>;
