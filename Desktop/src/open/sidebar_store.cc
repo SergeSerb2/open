@@ -711,7 +711,7 @@ void SidebarStore::SeedSplits() {
       auto* from = owner->GetTabStripModel();
       // The pane can be in a stale split with other tabs.
       if (auto stale = pane->GetSplit())
-        from->RemoveSplit(*stale);
+        Unsplit(from, *stale);
       if (owner == window)
         continue;
       auto& spaces = WindowSpaces::From(owner);

@@ -644,7 +644,7 @@ void RunTabMenuItem(BrowserView* browser_view,
     }
   } else if (id == "split-separate") {
     if (tab->IsSplit())
-      owner_strip->RemoveSplit(*tab->GetSplit());
+      Unsplit(owner_strip, *tab->GetSplit());
   } else if (id == "reload") {
     contents->GetController().Reload(content::ReloadType::NORMAL, true);
   } else if (id == "mute") {
@@ -2925,7 +2925,7 @@ bool RunAction(Window* window, std::string_view id) {
   if (id == "split-view-unsplit") {
     if (!active->IsSplit())
       return false;
-    strip->RemoveSplit(*active->GetSplit());
+    Unsplit(strip, *active->GetSplit());
     return true;
   }
   if (id == "split-view-grid" || id == "split-view-horizontal" ||

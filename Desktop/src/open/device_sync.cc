@@ -854,7 +854,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
         for (auto* owner : owners) {
           auto* strip = owner->GetTabStripModel();
           if (strip->ListSplits().contains(*split))
-            strip->RemoveSplit(*split);
+            Unsplit(strip, *split);
         }
       }
     }
@@ -941,7 +941,7 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
       if (state.kind() != kind || state.space() != space ||
           state.folder().value_or("") != folder) {
         if (auto split = tab->GetSplit())
-          strip->RemoveSplit(*split);
+          Unsplit(strip, *split);
         state.SetKind(tab, kind);
         state.Move(tab, space);
         state.SetFolder(tab, f);

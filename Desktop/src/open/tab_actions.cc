@@ -601,6 +601,17 @@ void RemovePane(tabs::TabInterface* tab) {
   }
 }
 
+void Unsplit(TabStripModel* strip, split_tabs::SplitTabId id) {
+  if (!strip || !strip->ListSplits().contains(id))
+    return;
+  if (auto* split = strip->GetSplitData(id)) {
+    for (auto* pane : split->ListTabs()) {
+      OpenTabData::From(pane).SetGrid(pane, false);
+    }
+  }
+  strip->RemoveSplit(id);
+}
+
 bool SwapSplitPanes(tabs::TabInterface* a, tabs::TabInterface* b) {
   if (!a || !b || a == b || !a->IsSplit() || a->GetSplit() != b->GetSplit())
     return false;

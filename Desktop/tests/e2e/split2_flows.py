@@ -427,6 +427,82 @@ class Flows:
             what="drag split into Essentials",
         )
 
+    def check_ended_split_resplit(self) -> None:
+        a, b, c, d = (self.page(f"resplit-{k}") for k in "abcd")
+
+        # 1. End via split-view-unsplit -> re-split starts a new split, never joins old partner.
+        self.call("split.create", tabs=[a, b], layout="vsep")
+        s1 = self.call("tab.get", tab=a)["split_id"]
+        assert s1 and self.call("tab.get", tab=b)["split_id"] == s1
+
+        self.call("tab.activate", window=self.window, tab=a)
+        self.call("command.run", window=self.window, action="split-view-unsplit")
+        wait_until(
+            lambda: not self.call("tab.get", tab=a).get("split_id")
+            and not self.call("tab.get", tab=b).get("split_id"),
+            timeout=5,
+            what="split [a, b] ended",
+        )
+
+        self.call("split.create", tabs=[a, c], layout="vsep")
+        s2 = self.call("tab.get", tab=a)["split_id"]
+        assert s2 and s2 != s1, (s1, s2)
+        assert not self.call("tab.get", tab=b).get("split_id"), self.call("tab.get", tab=b)
+        assert self.split_panes(a) == [a, c], self.split_panes(a)
+
+        # 2. End via context menu split-separate -> re-split starts a new split.
+        menu = self.open_tab_menu(a)
+        assert "split-separate" in menu, menu
+        choose_menu(self.call, self.window, "split-separate")
+        wait_until(lambda: not self.call("tab.get", tab=a).get("split_id"), timeout=5, what="separated [a, c]")
+        self.call("split.create", tabs=[a, d], layout="vsep")
+        s3 = self.call("tab.get", tab=a)["split_id"]
+        assert s3 and s3 not in (s1, s2), (s1, s2, s3)
+        assert not self.call("tab.get", tab=c).get("split_id")
+        assert self.split_panes(a) == [a, d], self.split_panes(a)
+
+        # 3. End 2-pane split by closing the other pane -> re-split gets a fresh split ID.
+        self.call("tab.close", tab=d)
+        wait_until(lambda: not self.call("tab.get", tab=a).get("split_id"), timeout=5, what="split ended on close")
+        self.call("split.create", tabs=[a, c], layout="vsep")
+        s4 = self.call("tab.get", tab=a)["split_id"]
+        assert s4 and s4 not in (s1, s2, s3), (s1, s2, s3, s4)
+        assert self.split_panes(a) == [a, c], self.split_panes(a)
+
+        # 4. End a 3-pane grid split, then re-split via native command ("New Split View"):
+        #    fresh split_id, old partners never rejoin, and stale grid state is cleared ("vsep").
+        self.call("split.create", tabs=[a, b, c], layout="grid")
+        s_grid = self.call("tab.get", tab=a)["split_id"]
+        self.call("tab.activate", window=self.window, tab=a)
+        self.call("command.run", window=self.window, action="split-view-unsplit")
+        wait_until(lambda: not self.call("tab.get", tab=a).get("split_id"), timeout=5, what="grid split ended")
+
+        self.run_urlbar_command("new split view", "new-split-view")
+        wait_until(lambda: bool(self.call("tab.get", tab=a).get("split_id")), timeout=6, what="native re-split")
+        s5 = self.call("tab.get", tab=a)["split_id"]
+        assert s5 and s5 != s_grid, (s_grid, s5)
+        assert not self.call("tab.get", tab=b).get("split_id")
+        assert not self.call("tab.get", tab=c).get("split_id")
+        panes5 = self.split_panes(a)
+        assert len(panes5) == 2 and a in panes5 and b not in panes5 and c not in panes5, panes5
+        assert self.call("tab.get", tab=a).get("split_layout", "vsep") == "vsep", self.call("tab.get", tab=a)
+
+        # 5. Pinned split in SidebarStore: unsplit [p1, p2], split [p1, p3] -> p2 never rejoins.
+        p1, p2, p3 = (self.page(f"pin-resplit-{k}") for k in "123")
+        for p in (p1, p2, p3):
+            self.call("tab.set_kind", tab=p, kind="pinned")
+        self.call("split.create", tabs=[p1, p2], layout="vsep")
+        sp1 = self.call("tab.get", tab=p1)["split_id"]
+        self.call("tab.activate", window=self.window, tab=p1)
+        self.call("command.run", window=self.window, action="split-view-unsplit")
+        wait_until(lambda: not self.call("tab.get", tab=p1).get("split_id"), timeout=5, what="pinned split ended")
+        self.call("split.create", tabs=[p1, p3], layout="vsep")
+        sp2 = self.call("tab.get", tab=p1)["split_id"]
+        assert sp2 and sp2 != sp1, (sp1, sp2)
+        time.sleep(0.5)
+        assert not self.call("tab.get", tab=p2).get("split_id"), self.call("tab.get", tab=p2)
+        assert self.split_panes(p1) == [p1, p3], self.split_panes(p1)
+
 
 def main() -> int:
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}

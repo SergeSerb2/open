@@ -12,6 +12,8 @@
 #include "components/split_tabs/split_tab_id.h"
 #include "open/tab_data.h"
 
+class TabStripModel;
+
 namespace ui {
 class Accelerator;
 }
@@ -100,6 +102,7 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
 void ExpandPeek(tabs::TabInterface* peek);
 void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
+void Unsplit(TabStripModel* strip, split_tabs::SplitTabId id);
 bool SwapSplitPanes(tabs::TabInterface* a, tabs::TabInterface* b);
 bool SwapAdjacentPane(tabs::TabInterface* tab, bool next);
 void ActivateTab(tabs::TabInterface* tab);
