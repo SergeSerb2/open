@@ -1186,7 +1186,9 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     // The loader remains the in-flight marker through asynchronous parsing.
     const int net_error = entry->loader->NetError();
     const auto* response = entry->loader->ResponseInfo();
-    if (net_error != net::OK || !response || !response->headers) {
+    const bool http_error = net_error == net::ERR_HTTP_RESPONSE_CODE_FAILURE;
+    if ((net_error != net::OK && !http_error) || !response ||
+        !response->headers) {
       FailFetch(folder_id,
                 IsOfflineNetError(net_error) ? "offline" : "failed-fetch");
       return;
