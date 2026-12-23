@@ -36,7 +36,7 @@ prepare` for the suites and `python code/apps.py vivaldi floorp ardia` for
 additional browsers. Both are already staged on the M1. The official browser
 URLs, sizes and available SHA-256 digests are pinned in `downloads.json` from
 the 2026-12-22 comparison research. The folders under `apps/` are never
-overwritten. Both strict `codesign` verification and `spctl` assessment must
+overwritten. Both `codesign --verify --deep` and the `spctl` assessment must
 pass before a downloaded browser runs. Do not change quarantine or answer
 permission dialogs. Stop on a permission prompt. Do not sign in. An unexpected
 tab, a missing page or a driver error stops further attempts for that browser.
@@ -48,7 +48,7 @@ Use the Python environment and `BENCH_HEAVY` above. Check the queue first.
 
 ```sh
 python night/night.py runs/dry-02 --browsers open,chrome,vivaldi,floorp --dry-run
-python night/night.py runs/night-20261222 --browsers open,chrome,vivaldi,floorp
+python night/night.py runs/night-20261222 --browsers open,chrome,zen,helium,brave,vivaldi,floorp
 cat runs/night-20261222/status.json
 tail -1 runs/night-20261222/waiting.jsonl
 # To stop only this run

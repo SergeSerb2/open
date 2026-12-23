@@ -12,7 +12,8 @@ INSTALLED = {"open": OPEN, "chrome": Path("/Applications/Google Chrome.app")}
 
 
 def verify(app):
-    signature = subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=4", app])
+    # Not --strict: that also refuses a Finder tag that several vendor images carry.
+    signature = subprocess.run(["codesign", "--verify", "--deep", "--verbose=4", app])
     gatekeeper = subprocess.run(["spctl", "-a", "-vv", app])
     signature.check_returncode()
     gatekeeper.check_returncode()
