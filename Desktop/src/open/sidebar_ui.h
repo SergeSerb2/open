@@ -95,7 +95,8 @@ class SidebarOverlayDelegate {
                                    const std::string& title,
                                    const std::string& body,
                                    const std::string& event_id,
-                                   const GURL& meeting_url) = 0;
+                                   const GURL& meeting_url,
+                                   base::Time start) = 0;
   virtual bool IsDeveloperMode(content::WebContents* contents) = 0;
 
  protected:

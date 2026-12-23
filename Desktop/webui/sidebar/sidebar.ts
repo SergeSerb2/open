@@ -545,7 +545,8 @@ page.showSidebar.addListener(model => {
   }
   if (changed) window.dispatchEvent(new Event('OpenSpaceLockChanged'));
   updatePanel(model.calendarPrompt);
-  calendar.update(model.calendarContexts, pills, calendarAnchor, model.calendarReminderMinutes);
+  calendar.update(model.calendarContexts, pills, calendarAnchor, model.calendarReminderMinutes,
+      model.calendarReminders);
   if (model.revision) {
     void slideEnd().then(() => sidebar.rendered(model.revision));
   }

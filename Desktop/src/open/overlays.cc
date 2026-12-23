@@ -1413,10 +1413,10 @@ class Host : public views::View,
                            const std::string& title,
                            const std::string& body,
                            const std::string& event_id,
-                           const GURL& meeting_url) override {
+                           const GURL& meeting_url,
+                           base::Time start) override {
     auto* profile = window()->GetProfile();
-    if (!profile || profile->IsOffTheRecord() ||
-        !MarkCalendarReminderSent(profile, event_key)) {
+    if (!MarkCalendarReminderSent(profile, event_key, start)) {
       return;
     }
     auto* service = NotificationDisplayServiceFactory::GetForProfile(profile);

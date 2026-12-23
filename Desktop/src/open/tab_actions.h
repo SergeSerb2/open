@@ -178,7 +178,13 @@ void SetCalendarPill(tabs::TabInterface* tab, bool enabled);
 base::DictValue CalendarPanel(BrowserWindowInterface* window,
                               std::string_view action,
                               tabs::TabInterface* tab = nullptr);
-bool MarkCalendarReminderSent(Profile* profile, std::string_view event_key);
+// The pinned and Essential Calendar tabs of all windows of the profile, without
+// those in a locked Space.
+Panes CalendarReminderTabs(Profile* profile);
+// False when this event already had its reminder, also in an earlier run.
+bool MarkCalendarReminderSent(Profile* profile,
+                              const std::string& event_key,
+                              base::Time start);
 int CalendarReminderCount(Profile* profile);
 
 }  // namespace open_desktop

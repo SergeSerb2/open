@@ -149,6 +149,7 @@ export interface SidebarModel {
   calendarPrompt: boolean;
   calendarReminderMinutes: number;
   calendarContexts: Record<string, string>;
+  calendarReminders: Record<string, string>;
   mediaBarVisible: boolean;
   mediaCards: MediaCard[];
   showNewTab: boolean;
@@ -314,6 +315,7 @@ export interface SidebarRemote {
     body: string,
     eventId: string,
     meetingUrl: string,
+    startMs: number,
   ): void;
   setPill(id: string, enabled: boolean): void;
   unloadOtherSpaces(): void;
