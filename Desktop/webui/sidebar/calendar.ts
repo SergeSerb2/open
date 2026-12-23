@@ -93,13 +93,22 @@ function dateKey(day: Date) {
 }
 
 function parseAgenda(html: string, day: Date): Appointment[] {
-  // Use the Sanitizer API's inert document. Only plain text and opaque
-  // event IDs cross into the live sidebar. Never attach a remote node.
-  const doc = (Document as typeof Document & {parseHTML(html: string): Document}).parseHTML(html);
+  // Use the Sanitizer API's inert document with a minimal allowlist. Only
+  // plain text, opaque event IDs, and validated HTTPS meeting URLs cross into
+  // the live sidebar. Never attach a remote node.
+  const doc = (Document as typeof Document & {
+    parseHTML(html: string, options?: {sanitizer: {elements: string[], attributes: string[]}}): Document;
+  }).parseHTML(html, {
+    sanitizer: {
+      elements: ['html', 'body', 'div', 'table', 'tbody', 'tr', 'td', 'th', 'span', 'a', 'p', 'br'],
+      attributes: ['class', 'href'],
+    },
+  });
   const section = doc.querySelector('.date-section');
   const unique = new Map<string, Appointment>();
   for (const row of section?.querySelectorAll('tr.event') ?? []) {
-    const title = row.querySelector('.event-summary')?.textContent?.trim();
+    const title = row.querySelector('.event-link')?.textContent?.trim() ||
+        row.querySelector('.event-summary')?.textContent?.trim();
     if (!title) {
       continue;
     }

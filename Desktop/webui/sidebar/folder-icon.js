@@ -29,6 +29,14 @@ function rssGlyph() {
         style: "display: none; stroke: var(--open-folder-stroke); fill: none; stroke-width: 2; stroke-linecap: round;",
     }, node("circle", { cx: "3", cy: "13", r: "1.6", style: "fill: var(--open-folder-stroke); stroke: none;" }), node("path", { d: "M2.5 8.2A5.3 5.3 0 0 1 7.8 13.5" }), node("path", { d: "M2.5 3.5A10 10 0 0 1 12.5 13.5" }));
 }
+// Own 11x11 branch glyph for GitHub Live Folders (hard rule 1).
+function githubGlyph() {
+    return node("g", {
+        class: "live-github-glyph",
+        transform: "translate(9.5, 11.5) scale(0.56)",
+        style: "display: none; stroke: var(--open-folder-stroke); fill: none; stroke-width: 1.8; stroke-linecap: round;",
+    }, node("circle", { cx: "4.5", cy: "4", r: "1.8" }), node("circle", { cx: "4.5", cy: "12.5", r: "1.8" }), node("circle", { cx: "11.5", cy: "12.5", r: "1.8" }), node("path", { d: "M4.5 5.8v4.9M11.5 10.7V7.5a2 2 0 0 0-2-2H7.2" }));
+}
 // state "open" skews the sheets apart (sidebar.css); active shows the dots
 // in place of the icon when a collapsed folder holds the active tab.
 export function folderIcon() {
@@ -36,27 +44,37 @@ export function folderIcon() {
     const front = `open-folder-front-${gradientCount}`;
     const stroke = "stroke-width: 1.5px; stroke: var(--open-folder-stroke); fill-opacity: 0.1;";
     const rect = { x: "5.625", y: "9.625", width: "16.75", height: "12.75", rx: "2.375" };
-    return node("svg", { width: "28", height: "28", viewBox: "0 0 27 27", fill: "none" }, node("defs", {}, gradient(back, "5.625"), gradient(front, "9.625")), node("path", { class: "back", d: kBackPath, style: "fill: var(--open-folder-behind-bg);" }), node("path", { class: "back", d: kBackPath, style: `${stroke} fill: url(#${back});` }), node("rect", { class: "front", ...rect, style: "fill: var(--open-folder-front-bg);" }), node("rect", { class: "front", ...rect, style: `${stroke} fill: url(#${front});` }), node("g", { class: "icon" }, node("image", { href: "", x: "8.5", y: "10.5", width: "11", height: "11", preserveAspectRatio: "xMidYMid meet" }), rssGlyph()), node("g", { class: "dots", style: "fill: var(--open-folder-stroke);" }, node("ellipse", { cx: "10", cy: "16", rx: "1.25", ry: "1.25" }), node("ellipse", { cx: "14", cy: "16", rx: "1.25", ry: "1.25" }), node("ellipse", { cx: "18", cy: "16", rx: "1.25", ry: "1.25" })));
+    return node("svg", { width: "28", height: "28", viewBox: "0 0 27 27", fill: "none" }, node("defs", {}, gradient(back, "5.625"), gradient(front, "9.625")), node("path", { class: "back", d: kBackPath, style: "fill: var(--open-folder-behind-bg);" }), node("path", { class: "back", d: kBackPath, style: `${stroke} fill: url(#${back});` }), node("rect", { class: "front", ...rect, style: "fill: var(--open-folder-front-bg);" }), node("rect", { class: "front", ...rect, style: `${stroke} fill: url(#${front});` }), node("g", { class: "icon" }, node("image", { href: "", x: "8.5", y: "10.5", width: "11", height: "11", preserveAspectRatio: "xMidYMid meet" }), rssGlyph(), githubGlyph()), node("g", { class: "dots", style: "fill: var(--open-folder-stroke);" }, node("ellipse", { cx: "10", cy: "16", rx: "1.25", ry: "1.25" }), node("ellipse", { cx: "14", cy: "16", rx: "1.25", ry: "1.25" }), node("ellipse", { cx: "18", cy: "16", rx: "1.25", ry: "1.25" })));
 }
 export function updateFolderIcon(svg, liveFolder) {
     const image = svg.querySelector("g.icon > image");
     const rss = svg.querySelector("g.icon > g.live-rss-glyph");
-    if (!image || !rss) {
+    const github = svg.querySelector("g.icon > g.live-github-glyph");
+    if (!image || !rss || !github) {
         return;
     }
     if (liveFolder?.icon) {
         image.setAttribute("href", liveFolder.icon);
         image.style.display = "";
         rss.style.display = "none";
+        github.style.display = "none";
     }
     else if (liveFolder?.type === "rss") {
         image.setAttribute("href", "");
         image.style.display = "none";
         rss.style.display = "";
+        github.style.display = "none";
+    }
+    else if (liveFolder?.type.startsWith("github:")) {
+        image.setAttribute("href", "");
+        image.style.display = "none";
+        rss.style.display = "none";
+        github.style.display = "";
     }
     else {
         image.setAttribute("href", "");
         image.style.display = "none";
         rss.style.display = "none";
+        github.style.display = "none";
     }
 }

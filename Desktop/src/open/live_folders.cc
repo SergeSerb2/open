@@ -21,6 +21,7 @@
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
@@ -1068,10 +1069,14 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       std::string_view trimmed =
           base::TrimWhitespaceASCII(*body, base::TRIM_LEADING);
       if (mime == "application/json" || trimmed.starts_with("{")) {
-        data_decoder::DataDecoder::ParseJsonIsolated(
-            *body, base::BindOnce(&LiveFoldersService::OnGitHubJsonParsed,
-                                  weak_.GetWeakPtr(), folder_id, generation,
-                                  final_url));
+        auto parsed = base::JSONReader::Read(*body, base::JSON_PARSE_RFC);
+        std::vector<FeedItem> items;
+        if (!parsed.has_value() ||
+            !ParseGitHubJson(*parsed, final_url, entry->max_items, &items)) {
+          FailFetch(folder_id, "failed-fetch");
+          return;
+        }
+        ApplyFetchedItems(folder_id, items, FeedInfo());
         return;
       }
       if (!mime.starts_with("text/html") && !mime.starts_with("text/plain")) {
@@ -1100,27 +1105,6 @@ class LiveFoldersService : public base::SupportsUserData::Data {
         *body, data_decoder::mojom::XmlParser::WhitespaceBehavior::kIgnore,
         base::BindOnce(&LiveFoldersService::OnXmlParsed, weak_.GetWeakPtr(),
                        folder_id, generation));
-  }
-
-  void OnGitHubJsonParsed(const std::string& folder_id,
-                          uint64_t generation,
-                          const GURL& final_url,
-                          data_decoder::DataDecoder::ValueOrError result) {
-    auto it = entries_.find(folder_id);
-    if (it == entries_.end()) {
-      return;
-    }
-    auto* entry = it->second.get();
-    if (entry->fetch_generation != generation) {
-      return;
-    }
-    std::vector<FeedItem> items;
-    if (!result.has_value() ||
-        !ParseGitHubJson(*result, final_url, entry->max_items, &items)) {
-      FailFetch(folder_id, "failed-fetch");
-      return;
-    }
-    ApplyFetchedItems(folder_id, items, FeedInfo());
   }
 
   void OnXmlParsed(const std::string& folder_id,

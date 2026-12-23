@@ -147,6 +147,7 @@ export interface SidebarModel {
   calendarPills: string[];
   calendarAnchor: string;
   calendarPrompt: boolean;
+  calendarReminderMinutes: number;
   calendarContexts: Record<string, string>;
   mediaBarVisible: boolean;
   mediaCards: MediaCard[];
@@ -154,6 +155,7 @@ export interface SidebarModel {
   newTabTop: boolean;
   loading: boolean;
   notice: string;
+  integrationOffer: string;
   updateReady: boolean;
   updateOverdue: boolean;
   downloads: DownloadProgress | null;
@@ -301,8 +303,18 @@ export interface SidebarRemote {
   renameSpace(id: string, name: string): void;
   renameTab(id: string, text: string): Promise<{ accepted: boolean }>;
   calendar(id: string, action: string): void;
+  respondIntegrationOffer(service: string, accept: boolean): void;
   fetchAgenda(id: string, dates: string, zone: string): Promise<{ status: string; html: string }>;
   openEvent(id: string, eventId: string): void;
+  openMeeting(id: string, meetingUrl: string): void;
+  notifyCalendarEvent(
+    id: string,
+    eventKey: string,
+    title: string,
+    body: string,
+    eventId: string,
+    meetingUrl: string,
+  ): void;
   setPill(id: string, enabled: boolean): void;
   unloadOtherSpaces(): void;
   importFile(source: string, json: string): Promise<{ accepted: boolean }>;
