@@ -90,7 +90,8 @@ export class Outdoors {
     const eye: Eye = {...m.eye, at: sub(m.eye.at, [0, 0, m.rise]), look: sub(m.eye.look, [0, 0, m.rise])};
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
-    if (Math.abs(m.high - this.high) > .004) {
+    // For each height of the sun: a limit here would make a frame depend on the ones before it.
+    if (m.high !== this.high) {
       this.high = m.high;
       device.into(this.clouds);
       p.light.use({uHeights: this.heights.texture, uSun: sun});

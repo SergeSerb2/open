@@ -151,6 +151,8 @@ export class Indoors {
     this.haze = device.smaller(this.haze, size[0] / 4, size[1] / 4);
     gl.disable(gl.DEPTH_TEST);
     device.into(this.haze);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);      // no mist of the frame before where there is no cloth
     this.hazePass.use({...light, ...camera, uCells: cells(this.farCells), uMist: m.mist});
     device.draw(this.far);
 
