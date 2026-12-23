@@ -245,8 +245,9 @@ svg[filled] {
       pointer-events: none;
       /* A deep flame in dark: a brighter light takes quiet text below 4.5:1 in
          the first frame, on the cloth and on a hovered row. The glow ends
-         below the toolbar, so no line shows and it needs no mask. */
-      background: radial-gradient(130% 45% at 50% 45%, light-dark(rgb(255 240 190 / 0.9), rgb(230 80 20 / 0.13)), transparent);
+         below the toolbar and at both sides: on the start page the cloth goes
+         on past the sidebar, and a cut glow would show a line there. */
+      background: radial-gradient(50% 45% at 50% 45%, light-dark(rgb(255 240 190 / 0.9), rgb(230 80 20 / 0.13)), transparent);
       opacity: 0;
       animation: open-light 300ms 200ms;
     }
