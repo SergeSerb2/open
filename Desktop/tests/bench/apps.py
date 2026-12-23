@@ -8,13 +8,12 @@ from pathlib import Path
 BASE = Path.home() / "Developer/open-desktop-bench"
 PINS = json.loads(Path(__file__).with_name("downloads.json").read_text())
 OPEN = Path.home() / "Developer/open-desktop-builds/68a72401a657-1797987857003546016/src/out/Open/Chromium.app"
-INSTALLED = {"open": OPEN, "chrome": Path("/Applications/Google Chrome.app"),
-             "zen": Path("/Applications/Zen.app")}
+INSTALLED = {"open": OPEN, "chrome": Path("/Applications/Google Chrome.app")}
 
 
 def verify(app):
-    signature = subprocess.run(["codesign", "--verify", "--deep", "--strict", app])
-    gatekeeper = subprocess.run(["spctl", "--assess", "--type", "execute", "-vv", app])
+    signature = subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=4", app])
+    gatekeeper = subprocess.run(["spctl", "-a", "-vv", app])
     signature.check_returncode()
     gatekeeper.check_returncode()
 
@@ -24,7 +23,9 @@ def bundle(browser):
         return INSTALLED[browser]
     folder = BASE / "apps" / browser
     path, = folder.glob("*.app")
-    if path.is_symlink() or not (folder / "verified.json").exists():
+    receipt = json.loads((folder / "verified.json").read_text())
+    url, _, digest = PINS[browser]
+    if path.is_symlink() or receipt["url"] != url or (digest and receipt["sha256"] != digest):
         raise RuntimeError("Missing verified app")
     return path
 
@@ -50,11 +51,18 @@ def stage(name):
             src, = mount.glob("*.app")
             if src.is_symlink():
                 raise ValueError("App is a symbolic link")
-            subprocess.run(["ditto", src, folder / src.name], check=True)
+            try:
+                verify(src)
+            finally:
+                # Keep both diagnostics even for a failed image. Only issue a
+                # receipt if both checks passed in both locations.
+                subprocess.run(["ditto", src, folder / src.name], check=True)
+                verify(folder / src.name)
         finally:
             subprocess.run(["hdiutil", "detach", mount], check=True)
     app, = folder.glob("*.app")
-    verify(app)
+    if file.suffix == ".zip":
+        verify(app)
     (folder / "verified.json").write_text(json.dumps(dict(url=url, sha256=digest)))
     print(name, app.name, digest, "verified", flush=True)
 

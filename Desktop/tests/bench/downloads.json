@@ -1,4 +1,9 @@
 {
+  "zen": [
+    "https://github.com/zen-browser/desktop/releases/download/1.27.1b/zen.macos-universal.dmg",
+    244656034,
+    "b8fe12337a940662ce647684bb012dc11fcac5b2643163ded81d393ae9e47cdd"
+  ],
   "helium": [
     "https://github.com/imputnet/helium-macos/releases/download/0.23.4.1/helium_0.23.4.1_arm64-macos.dmg",
     111513841,
