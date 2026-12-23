@@ -12,7 +12,7 @@ ZEN_PREFS = {
     "browser.shell.checkDefaultBrowser": False,
     "browser.startup.homepage_override.mstone": "ignore",
     "browser.aboutwelcome.enabled": False,
-    "marionette.prefs.recommended": False,
+    "remote.prefs.recommended": False,
 }
 
 

@@ -41,6 +41,7 @@ def summarize(folder):
     if not all_rows:
         raise ValueError("No samples")
     states = [r[k] for r in all_rows for k in ("before", "after")]
+    states.extend(s for r in all_rows for s in r.get("during", []))
     print(folder, plan["jobs"][0]["metric"], "seed", plan["seed"], "rounds", plan["rounds"],
           "excluded", sorted(excluded))
     for field in ("model", "macOS", "os_build", "commit"):
@@ -49,7 +50,7 @@ def summarize(folder):
         values = [s[key] for s in states]
         print(key, min(values), "to", max(values))
     kept = [r for r in all_rows if r["round"] not in excluded]
-    conditions = {(r["model"], r["os_build"], r["before"]["power"], r.get("commit"),
+    conditions = {(r["model"], r["os_build"], r["before"]["power"], r.get("commit"), tuple(r.get("display", [])),
                    r.get("displayed_score", "").partition("@")[2]) for r in kept}
     if len(conditions) > 1:
         raise ValueError("Incompatible machine, power or suite conditions")

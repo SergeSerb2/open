@@ -13,9 +13,10 @@ INSTALLED = {"open": OPEN, "chrome": Path("/Applications/Google Chrome.app"),
 
 
 def verify(app):
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app],
-                   check=True, stderr=subprocess.PIPE)
-    subprocess.run(["spctl", "--assess", "--type", "execute", "-vv", app], check=True)
+    signature = subprocess.run(["codesign", "--verify", "--deep", "--strict", app])
+    gatekeeper = subprocess.run(["spctl", "--assess", "--type", "execute", "-vv", app])
+    signature.check_returncode()
+    gatekeeper.check_returncode()
 
 
 def bundle(browser):

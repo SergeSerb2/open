@@ -33,5 +33,10 @@
     "https://cdn.kagi.com/updates/26_0/155.zip",
     245451687,
     null
+  ],
+  "ardia": [
+    "https://github.com/ardia-browser/ardia/releases/download/v0.2.52/Ardia-0.2.52.dmg",
+    196062895,
+    "d1c8fdf247f2cb2b271c9e1f393707863df1bdc388365a7f9e8b259bc4287d35"
   ]
 }

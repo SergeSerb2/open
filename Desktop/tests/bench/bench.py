@@ -10,6 +10,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from apps import BASE, INSTALLED, PINS, bundle
@@ -41,6 +42,8 @@ def schedule(args):
         raise SystemExit("Supply distinct browser IDs from apps.py")
     if args.rounds < 5:
         raise SystemExit("At least five rounds required")
+    if args.metric != "disk" and {"aside", "dia"}.intersection(names):
+        raise SystemExit("Account required at setup per competitor research. Do not launch.")
     if args.metric != "disk" and "orion" in names:
         raise SystemExit("No verified disposable Orion profile switch")
     if args.metric == "hidden" and set(names) - {"chrome", "open", "zen"}:
@@ -73,8 +76,10 @@ def attempt(job, path, locked):
                       macOS=platform.mac_ver()[0], os_build=mac.output("sw_vers", "-buildVersion"),
                       model=mac.output("sysctl", "-n", "hw.model"))
         if not sample["invalid"]:
-            from measure import measure
-            measure(app, sample, SUITE_DIR)
+            from measure import measure, qualify
+            time.sleep(10)
+            if qualify(sample, "second_preflight"):
+                measure(app, sample, SUITE_DIR)
     except Exception as e:
         sample["error"] = f"{type(e).__name__}: {e}"
         sample["invalid"].append("measurement failed")

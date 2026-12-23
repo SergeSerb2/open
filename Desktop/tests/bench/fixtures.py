@@ -54,6 +54,8 @@ const report = (event, extra={}) => fetch('/report', {
     visible:!document.hidden, width:innerWidth, height:innerHeight,
     scale:devicePixelRatio, ...extra})
 });
+addEventListener('pagehide', () => navigator.sendBeacon('/report',
+  JSON.stringify({path:location.pathname, event:'left'})));
 addEventListener('load', () => {
   report('loaded');
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -78,6 +80,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 or not 0 < size < 2048):
             return self.send_error(400)
         event = json.loads(self.rfile.read(size))
+        if event.get("event") == "left":
+            self.server.left.append(event["path"])
         self.server.events.put((received, event))
         self.send_response(204)
         self.end_headers()
@@ -116,6 +120,7 @@ class Site(http.server.ThreadingHTTPServer):
     def __init__(self, suite=None, delay=0):
         super().__init__(("127.0.0.1", 0), functools.partial(Handler, directory=suite))
         self.suite, self.delay = suite, delay
+        self.left = []
         self.events, self.errors = queue.Queue(), []
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.prefix = f"/{secrets.token_hex(12)}/"

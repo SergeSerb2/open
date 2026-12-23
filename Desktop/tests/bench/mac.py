@@ -80,8 +80,8 @@ def processes():
     for line in output("ps", "-axo", "pid=,ppid=").splitlines():
         pid, parent = map(int, line.split())
         ids = (u64 * 5)()
-        if lib.proc_pidinfo(pid, 20, 0, ids, c.sizeof(ids)) == c.sizeof(ids):
-            table[pid] = (parent, lib.responsibility_get_pid_responsible_for_pid(pid), ids[0])
+        ok = lib.proc_pidinfo(pid, 20, 0, ids, c.sizeof(ids)) == c.sizeof(ids)
+        table[pid] = (parent, lib.responsibility_get_pid_responsible_for_pid(pid), ids[0] if ok else None)
     return table
 
 
@@ -116,6 +116,7 @@ def census(root, existing):
     if stats["started"] - stats["exited"] != len(members):
         raise RuntimeError("Incomplete or changing resource coalition")
     sizes = {pid: footprint(pid) for pid in sorted(members)}
-    if usage(group)["started"] != stats["started"] or usage(group)["exited"] != stats["exited"]:
+    end = usage(group)
+    if end["started"] != stats["started"] or end["exited"] != stats["exited"]:
         raise RuntimeError("Resource coalition changed during snapshot")
     return dict(group=group, bytes_by_pid=sizes, stats=stats)

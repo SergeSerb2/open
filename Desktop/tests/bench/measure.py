@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -16,15 +17,55 @@ from fixtures import Site, SUITES, suite_root
 def owns(pid, profile):
     proc = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="],
                           capture_output=True, text=True)
-    return proc.returncode == 0 and str(profile) in proc.stdout.split() or (
-        proc.returncode == 0 and f"--user-data-dir={profile}" in proc.stdout.split())
+    args = proc.stdout.split()
+    return proc.returncode == 0 and (str(profile) in args or f"--user-data-dir={profile}" in args)
 
 
-def find_pid(binary, profile):
+def find_pid(binary, profile, old):
     for line in mac.output("ps", "-axo", "pid=,comm=").splitlines():
         pid, _, path = line.strip().partition(" ")
-        if path.strip() == str(binary) and owns(int(pid), profile):
+        if int(pid) not in old and path.strip() == str(binary) and owns(int(pid), profile):
             return int(pid)
+
+
+def start_browser(app, args, binary, profile, old):
+    # Start observing before LaunchServices. Its return time and ps latency
+    # must not become part of the timestamp for an already visible window.
+    seen = {}
+    ready = threading.Event()
+    stop = threading.Event()
+    failed = []
+
+    def observe():
+        try:
+            while not stop.is_set():
+                windows = mac.windows()
+                timestamp = time.monotonic()
+                for owner, bounds in windows:
+                    if owner not in old:
+                        seen.setdefault(owner, (timestamp, bounds))
+                ready.set()
+                stop.wait(.005)
+        except Exception as error:
+            failed.append(error)
+            ready.set()
+
+    observer = threading.Thread(target=observe)
+    observer.start()
+    try:
+        if not ready.wait(5) or failed:
+            raise RuntimeError("Window observer failed to start")
+        start = time.monotonic()
+        subprocess.run(["/usr/bin/open", "-n", "-a", app, "--args", *args],
+                       timeout=15, check=True)
+        pid = wait_for(lambda: find_pid(binary, profile, old))
+        first, initial = wait_for(lambda: seen.get(pid))
+        if failed:
+            raise failed[0]
+        return pid, start, first, initial
+    finally:
+        stop.set()
+        observer.join()
 
 
 def window(pid):
@@ -49,24 +90,19 @@ def launch(app, profile, site, sample, startup):
     args, prefs = configure(sample["browser"], profile, url, sample["metric"] == "hidden")
     sample["settings"] = {"args": args, "prefs": prefs}
     binary = app / "Contents/MacOS" / sample["executable"]
+    old = set(mac.processes())
     driver = pid = None
     # LaunchServices assigns a new resource coalition. A direct exec from
     # SSH can instead share the harness's coalition with unrelated processes.
     try:
-        start = time.monotonic()
-        subprocess.run(["/usr/bin/open", "-n", "-a", app, "--args", *args],
-                       timeout=15, check=True)
-        pid = wait_for(lambda: find_pid(binary, profile))
-        deadline = start + 30
-        while not window(pid):
-            if time.monotonic() > deadline:
-                raise TimeoutError("No own on-screen window")
-            time.sleep(.005)
-        first = time.monotonic()
+        pid, start, first, initial = start_browser(app, args, binary, profile, old)
         painted, page = site.wait("front")
         if startup:
             sample["first_page"] = page
-            sample["first_bounds"] = check_window(pid)
+            sample["first_bounds"] = initial
+            if (initial["Width"], initial["Height"]) != SIZE:
+                raise RuntimeError("First window did not match requested dimensions")
+            check_window(pid)
             if painted < first:
                 raise RuntimeError("Missed first window before paint")
             sample["values"] = dict(window_ms=1000 * (first - start),
@@ -85,10 +121,11 @@ def launch(app, profile, site, sample, startup):
         time.sleep(1)
         sample["bounds"] = check_window(pid)
         check_driver(driver, 1)
+        sample["display"] = driver.js("return [screen.width, screen.height, devicePixelRatio]")
         yield driver, pid
     finally:
         if pid is None:
-            pid = find_pid(binary, profile)
+            pid = find_pid(binary, profile, old)
         if pid and owns(pid, profile):
             try:
                 if driver:
@@ -109,6 +146,8 @@ def resources(driver, site, pid, existing, sample):
         site.wait(name, "loaded")
     check_driver(driver, tabs)
     time.sleep(60)
+    if not qualify(sample, "after_settling"):
+        return
     sample["census"] = before = mac.census(pid, existing)
     if metric == "cpu":
         group = before["group"]
@@ -117,12 +156,41 @@ def resources(driver, site, pid, existing, sample):
         time.sleep(60)
         stop = mac.usage(group)
         sample["interval_s"] = time.monotonic() - t0
+        if abs(sample["interval_s"] - 60) > 0.1:
+            raise RuntimeError("CPU interval drifted by more than 100 ms")
         sample["cpu_counters"] = [start, stop]
         sample["end_census"] = mac.census(pid, existing)
         sample["values"] = {"cpu_s": stop["cpu_s"] - start["cpu_s"]}
     else:
         sample["values"] = {"footprint_bytes": sum(before["bytes_by_pid"].values())}
-    check_driver(driver, tabs)
+    if site.left:
+        raise RuntimeError("Fixture left or reloaded during idle period")
+
+
+@contextlib.contextmanager
+def monitor(sample):
+    done = threading.Event()
+    readings = sample["during"] = []
+
+    def collect():
+        try:
+            while not done.wait(5):
+                state = mac.conditions()
+                readings.append(state)
+                sample["invalid"].extend(mac.issues(state, before=False))
+                if state["power"] != sample["before"]["power"]:
+                    sample["invalid"].append("power source changed")
+        except Exception:
+            sample["invalid"].append("condition monitor failed")
+            raise
+
+    worker = threading.Thread(target=collect)
+    worker.start()
+    try:
+        yield
+    finally:
+        done.set()
+        worker.join()
 
 
 def qualify(sample, key):
@@ -141,11 +209,19 @@ def measure(app, sample, suites):
     if sample["browser"] in PINS:
         verify(app)
     if metric == "disk":
+        if not qualify(sample, "at_measurement"):
+            return
         sample["values"] = {"allocated_bytes": int(mac.output("du", "-sk", app).split()[0]) * 1024}
         return
     root = suite_root(suites, metric) if metric in SUITES else None
     if metric in SUITES:
         sample["commit"] = SUITES[metric][1]
+    if metric == "hidden" and sample["browser"] != "chrome":
+        baseline = dict(sample, metric="area")
+        with tempfile.TemporaryDirectory(prefix="open-bench-") as control, Site() as site:
+            with launch(app, Path(control), site, baseline, False) as (driver, _):
+                sample["default_width"] = driver.js("return innerWidth")
+                sample["default_settings"] = baseline["settings"]
     with tempfile.TemporaryDirectory(prefix="open-bench-") as tmp:
         profile = Path(tmp)
         if metric == "warm":
@@ -165,11 +241,15 @@ def measure(app, sample, suites):
                     sample["values"] = site.navigate(driver)
                 elif metric in ("area", "hidden"):
                     width, height = driver.js("return [innerWidth, innerHeight]")
+                    if "default_width" in sample and width <= sample["default_width"]:
+                        raise RuntimeError("Could not verify a hidden sidebar")
                     sample["values"] = dict(width=width, height=height, page_px2=width * height)
                 elif metric in SUITES:
-                    sample["values"] = site.suite_score(driver, metric, sample)
+                    with monitor(sample):
+                        sample["values"] = site.suite_score(driver, metric, sample)
                 elif metric == "cpu" or metric.startswith("memory"):
-                    resources(driver, site, pid, existing, sample)
+                    with monitor(sample):
+                        resources(driver, site, pid, existing, sample)
                 check_window(pid)
                 check_driver(driver, 11 if metric == "cpu" else
                              int(metric[6:]) if metric.startswith("memory") else 1)
