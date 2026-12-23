@@ -3,6 +3,7 @@
 #include "open/crash_loop.h"
 #include "open/live_folders.h"
 #include "open/sidebar_store.h"
+#include "open/tab_actions.h"
 
 #include <algorithm>
 #include <map>
@@ -59,8 +60,17 @@ struct SavedTitle : base::SupportsUserData::Data {
 
 constexpr char kIntegrationOffersKey[] = "open.integrations.offers";
 
+// Services whose offer a sidebar has shown.
+constexpr char kOffersShown[] = "open.integrations.offers_shown";
+
+struct IntegrationOffer {
+  std::string service;
+  // The tab that visited the service last.
+  std::string tab;
+};
+
 struct IntegrationOffers : base::SupportsUserData::Data {
-  std::vector<std::string> pending;
+  std::vector<IntegrationOffer> pending;
 
   static IntegrationOffers* For(Profile* profile, bool create) {
     if (!profile || profile->IsOffTheRecord())
@@ -86,6 +96,13 @@ std::string_view IntegrationServiceForUrl(const GURL& url) {
   if (url.host() == "github.com")
     return "github";
   return {};
+}
+
+// The sign-in page, and the steps after it such as /sessions/two-factor.
+bool IsGitHubSignIn(const GURL& url) {
+  return url.SchemeIs("https") && url.host() == "github.com" &&
+         (url.path().starts_with("/login") ||
+          url.path().starts_with("/session"));
 }
 
 bool IntegrationEligibleToOffer(Profile* profile, std::string_view service) {
@@ -131,10 +148,23 @@ void MaybeOfferIntegration(content::WebContents* contents, const GURL& url) {
   const std::string_view service = IntegrationServiceForUrl(url);
   if (service.empty() || !IntegrationEligibleToOffer(profile, service))
     return;
-  auto* offers = IntegrationOffers::For(profile, /*create=*/true);
-  if (!offers || std::ranges::contains(offers->pending, service))
+  // "Turn On" pins the tab, so only a tab of the sidebar can bring the offer.
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  auto* window = tab ? tab->GetBrowserWindowInterface() : nullptr;
+  const auto* spaces = window ? WindowSpaces::MaybeFrom(window) : nullptr;
+  if (!spaces || spaces->little() ||
+      window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      OpenTabData::From(tab).parent())
     return;
-  offers->pending.emplace_back(service);
+  auto& pending = IntegrationOffers::For(profile, /*create=*/true)->pending;
+  auto offer = std::ranges::find(pending, service, &IntegrationOffer::service);
+  if (offer != pending.end()) {
+    offer->tab = OpenTabData::Id(tab);
+    return;
+  }
+  if (profile->GetPrefs()->GetDict(kOffersShown).contains(service))
+    return;
+  pending.push_back({std::string(service), OpenTabData::Id(tab)});
   NotifyProfileSidebars(profile);
 }
 
@@ -1378,6 +1408,14 @@ class OpenTabData::Interaction
       pending_restore_ = false;
       if (!navigation->IsErrorPage()) {
         MaybeOfferIntegration(web_contents(), navigation->GetURL());
+        if (IsGitHubSignIn(navigation->GetPreviousPrimaryMainFrameURL()) &&
+            !IsGitHubSignIn(navigation->GetURL())) {
+          auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
+          auto* profile =
+              Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+          if (tab && !profile->IsOffTheRecord())
+            live_folders::OnGitHubSignIn(profile, From(tab).container());
+        }
       }
     }
     NotifyTabPeers();
@@ -2060,34 +2098,58 @@ std::string PendingIntegrationOffer(Profile* profile) {
   auto* offers = IntegrationOffers::For(profile, /*create=*/false);
   if (!offers)
     return {};
-  std::erase_if(offers->pending, [&](const std::string& service) {
-    return !IntegrationEligibleToOffer(profile, service);
+  std::erase_if(offers->pending, [&](const IntegrationOffer& offer) {
+    return !IntegrationEligibleToOffer(profile, offer.service);
   });
-  return offers->pending.empty() ? std::string() : offers->pending.front();
+  return offers->pending.empty() ? std::string()
+                                 : offers->pending.front().service;
 }
 
-void RespondIntegrationOffer(Profile* profile,
+void IntegrationOfferShown(Profile* profile, const std::string& service) {
+  if (PendingIntegrationOffer(profile) != service || service.empty())
+    return;
+  auto* prefs = profile->GetPrefs();
+  ScopedDictPrefUpdate(prefs, kOffersShown)->Set(service, true);
+  prefs->CommitPendingWrite();
+}
+
+void RespondIntegrationOffer(BrowserWindowInterface* window,
                              std::string_view service,
                              bool accept) {
-  if (!profile || profile->IsOffTheRecord())
+  auto* profile = window->GetProfile();
+  auto* offers = IntegrationOffers::For(profile, /*create=*/false);
+  if (!offers)
     return;
-  if (auto* offers = IntegrationOffers::For(profile, /*create=*/false)) {
-    std::erase(offers->pending, service);
-  }
+  // Two windows show the offer. Only the first answer counts.
+  auto offer =
+      std::ranges::find(offers->pending, service, &IntegrationOffer::service);
+  if (offer == offers->pending.end())
+    return;
+  const std::string visited = offer->tab;
+  offers->pending.erase(offer);
   auto* prefs = profile->GetPrefs();
-  if (!prefs)
-    return;
   if (service == "google_calendar") {
     prefs->SetBoolean("open.integrations.google_calendar.prompted", true);
     if (accept) {
       prefs->SetBoolean("open.integrations.enabled", true);
       prefs->SetBoolean("open.integrations.google_calendar.enabled", true);
+      // The next event shows on a pinned Calendar tab.
+      auto* tab = OpenTabData::Find(profile, visited);
+      if (tab && OpenTabData::From(tab).kind() == TabKind::kNormal &&
+          IntegrationServiceForUrl(tab->GetContents()->GetVisibleURL()) ==
+              service) {
+        SetTabKind(tab, TabKind::kPinned);
+      }
     } else {
       prefs->SetBoolean("open.integrations.google_calendar.enabled", false);
     }
   } else if (service == "github") {
     prefs->SetBoolean("open.integrations.github.prompted", true);
     prefs->SetBoolean("open.integrations.github.enabled", accept);
+    if (accept && !live_folders::HasPullRequests(profile)) {
+      live_folders::Create(window, "github:pull-requests",
+                           GURL("https://github.com/pulls"), "Pull requests");
+    }
   } else {
     return;
   }

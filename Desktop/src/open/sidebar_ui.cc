@@ -32,6 +32,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <utility>
@@ -430,7 +431,9 @@ class SidebarUI::Handler
     if (auto* store = SidebarStore::For(window_->GetProfile());
         store && spaces().synced())
       model->notice = store->Notice();
-    model->integration_offer = PendingIntegrationOffer(window_->GetProfile());
+    // "Turn On" adds to the sidebar, so the offer waits until that is possible.
+    if (!model->loading && !Refuses() && !spaces().Locked(spaces().active()))
+      model->integration_offer = PendingIntegrationOffer(window_->GetProfile());
     const auto update = updates::GetStatus();
     model->update_ready = update.ready;
     model->update_overdue = update.overdue;
@@ -511,6 +514,12 @@ class SidebarUI::Handler
         model->calendar_tabs.push_back(OpenTabData::Id(tab));
         if (CalendarPill(tab))
           model->calendar_pills.push_back(OpenTabData::Id(tab));
+      }
+    }
+    if (panel.FindBool("prompted").value()) {
+      for (auto* tab : CalendarReminderTabs(window_->GetProfile())) {
+        model->calendar_reminders.emplace(OpenTabData::Id(tab),
+                                          CalendarContext(tab));
       }
     }
     if (auto* media =
@@ -678,12 +687,12 @@ class SidebarUI::Handler
   }
   void RespondIntegrationOffer(const std::string& service,
                                bool accept) override {
-    if (!window_)
-      return;
-    if (service == "google_calendar" || service == "github") {
-      open_desktop::RespondIntegrationOffer(window_->GetProfile(), service,
-                                            accept);
-    }
+    if (window_ && !Refuses() && !spaces().Locked(spaces().active()))
+      open_desktop::RespondIntegrationOffer(window_.get(), service, accept);
+  }
+  void IntegrationOfferShown(const std::string& service) override {
+    if (window_)
+      open_desktop::IntegrationOfferShown(window_->GetProfile(), service);
   }
   // Fetch only the signed-in account and agenda for this exact anchor.
   // Never pass the account page or its credentials to the WebUI.
@@ -702,6 +711,18 @@ class SidebarUI::Handler
             "open.integrations.google_calendar.prompted"))
       return nullptr;
     return tab;
+  }
+  // A tab whose events the page can read for reminders. It can belong to another
+  // Space or window.
+  tabs::TabInterface* ReminderTab(const std::string& id) {
+    auto* profile = window_ ? window_->GetProfile() : nullptr;
+    auto* tab = profile ? OpenTabData::Find(profile, id) : nullptr;
+    return tab &&
+                   profile->GetPrefs()->GetBoolean(
+                       "open.integrations.google_calendar.prompted") &&
+                   std::ranges::contains(CalendarReminderTabs(profile), tab)
+               ? tab
+               : nullptr;
   }
   GURL CalendarURL(tabs::TabInterface* tab, const std::string& suffix) {
     return GURL("https://calendar.google.com/calendar/u/" + CalendarSlot(tab) +
@@ -739,9 +760,10 @@ class SidebarUI::Handler
                            const std::string& title,
                            const std::string& body,
                            const std::string& event_id,
-                           const std::string& meeting_url) override {
-    auto* tab = EnabledAnchor(id);
-    if (!tab || event_key.empty() || title.empty())
+                           const std::string& meeting_url,
+                           double start_ms) override {
+    auto* tab = ReminderTab(id);
+    if (!tab || event_key.empty() || title.empty() || !std::isfinite(start_ms))
       return;
     const int mins = window_->GetProfile()->GetPrefs()->GetInteger(
         "open.integrations.google_calendar.reminder_minutes");
@@ -763,8 +785,9 @@ class SidebarUI::Handler
     }
     if (auto* delegate =
             SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
-      delegate->NotifyCalendarEvent(id, event_key, title, body, event_id,
-                                    parsed_meeting);
+      delegate->NotifyCalendarEvent(
+          id, event_key, title, body, event_id, parsed_meeting,
+          base::Time::FromMillisecondsSinceUnixEpoch(start_ms));
     }
   }
 
@@ -772,7 +795,7 @@ class SidebarUI::Handler
                    const std::string& dates,
                    const std::string& zone,
                    FetchAgendaCallback reply) override {
-    auto* tab = EnabledAnchor(id);
+    auto* tab = ReminderTab(id);
     if (!tab || !RE2::FullMatch(dates, "[0-9]{8}/[0-9]{8}") ||
         !RE2::FullMatch(zone, "[A-Za-z0-9_+/-]{1,80}") ||
         agendas_.contains(CalendarContext(tab)))
@@ -804,7 +827,7 @@ class SidebarUI::Handler
         net::DefineNetworkTrafficAnnotation("open_calendar_agenda", R"(
       semantics {
         sender: "Open Desktop Calendar"
-        description: "Shows today's agenda and countdown on a pinned Calendar tab."
+        description: "Shows the agenda, countdown and reminders of a pinned Calendar tab."
         trigger: "User enables Google Calendar integration for a pinned tab."
         data: "Account, time zone and dates for the selected calendar."
         destination: GOOGLE_OWNED_SERVICE
@@ -839,7 +862,7 @@ class SidebarUI::Handler
   }
 
   void Received(Agenda* pending, bool lookup, std::optional<std::string> html) {
-    auto* tab = EnabledAnchor(pending->id);
+    auto* tab = ReminderTab(pending->id);
     if (!tab || CalendarContext(tab) != pending->context)
       return Finish(pending, "failed");
     auto* head = pending->loader->ResponseInfo();

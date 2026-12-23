@@ -12,6 +12,7 @@
 #include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
 #include "base/supports_user_data.h"
+#include "base/time/time.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config.h"
 #include "content/public/browser/webui_config_map.h"
@@ -95,7 +96,8 @@ class SidebarOverlayDelegate {
                                    const std::string& title,
                                    const std::string& body,
                                    const std::string& event_id,
-                                   const GURL& meeting_url) = 0;
+                                   const GURL& meeting_url,
+                                   base::Time start) = 0;
   virtual bool IsDeveloperMode(content::WebContents* contents) = 0;
 
  protected:

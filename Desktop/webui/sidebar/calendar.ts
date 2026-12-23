@@ -87,7 +87,21 @@ function dateKey(day: Date) {
       String(day.getDate()).padStart(2, '0');
 }
 
-function parseAgenda(html: string, day: Date): Appointment[] {
+const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+// The day of a section, from its English label such as "Tue Dec 22, 2026".
+// Google can leave out a day without events, so its place says too little.
+function sectionDay(section: Element, index: number, today: Date): Date|undefined {
+  const days = [0, 1].map(ahead => new Date(today.getFullYear(), today.getMonth(), today.getDate() + ahead));
+  const label = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/i
+                    .exec(section.querySelector('.date')?.textContent ?? '');
+  return label ? days.find(day => months[day.getMonth()] === label[1]!.toLowerCase() &&
+                         day.getDate() === Number(label[2])) :
+                 days[index];
+}
+
+// The events of today and tomorrow.
+function parseAgenda(html: string, today: Date): Appointment[] {
   // Use the Sanitizer API's inert document with a minimal allowlist. Only
   // plain text, opaque event IDs, and validated HTTPS meeting URLs cross into
   // the live sidebar. Never attach a remote node.
@@ -99,9 +113,13 @@ function parseAgenda(html: string, day: Date): Appointment[] {
       attributes: ['class', 'href'],
     },
   });
-  const section = doc.querySelector('.date-section');
   const unique = new Map<string, Appointment>();
-  for (const row of section?.querySelectorAll('tr.event') ?? []) {
+  const seen = new Set<string>();
+  const rows = [...doc.querySelectorAll('.date-section')].flatMap((section, index) => {
+    const day = sectionDay(section, index, today);
+    return day ? [...section.querySelectorAll('tr.event')].map(row => ({row, day})) : [];
+  });
+  for (const {row, day} of rows) {
     const title = row.querySelector('.event-link')?.textContent?.trim() ||
         row.querySelector('.event-summary')?.textContent?.trim();
     if (!title) {
@@ -109,6 +127,11 @@ function parseAgenda(html: string, day: Date): Appointment[] {
     }
     const href = row.querySelector('.event-link')?.getAttribute('href') ?? '';
     const eid = /[?&]eid=([A-Za-z0-9_=-]+)/.exec(href)?.[1] ?? '';
+    // An event that runs past midnight is in the sections of both days.
+    if (eid && seen.has(eid)) {
+      continue;
+    }
+    seen.add(eid);
     const time = row.querySelector('.event-time')?.textContent ?? '';
     const times = [...time.matchAll(/\b(\d{1,2})(?:[:h](\d\d))?\s*(am|pm)?\b/gi)];
     const at = (index: number) => {
@@ -148,6 +171,7 @@ export class Calendar {
   private schedules = new Map<string, Schedule>();
   private reminded = new Set<string>();
   private contexts: Record<string, string> = {};
+  private reminders: Record<string, string> = {};
   private pills: string[] = [];
   private anchor = '';
   private reminderMinutes = 5;
@@ -157,12 +181,13 @@ export class Calendar {
               private findTab: (id: string) => HTMLElement|null) {}
 
   update(contexts: Record<string, string>, pills: string[], anchor: string,
-         reminderMinutes = 5) {
+         reminderMinutes: number, reminders: Record<string, string>) {
     this.contexts = contexts;
+    this.reminders = reminderMinutes > 0 ? reminders : {};
     this.pills = pills;
     this.anchor = anchor;
     this.reminderMinutes = reminderMinutes;
-    const active = new Set(Object.values(contexts));
+    const active = new Set([...Object.values(contexts), ...Object.values(this.reminders)]);
     for (const key of this.schedules.keys()) {
       if (!active.has(key)) {
         this.schedules.delete(key);
@@ -178,7 +203,7 @@ export class Calendar {
   }
 
   private refresh() {
-    for (const [id, key] of Object.entries(this.contexts)) {
+    for (const [id, key] of [...Object.entries(this.contexts), ...Object.entries(this.reminders)]) {
       const previous = this.schedules.get(key);
       if (!previous || (previous.status !== 'loading' && Date.now() - previous.fetched >= minute)) {
         void this.fetch(id, key);
@@ -208,11 +233,8 @@ export class Calendar {
   }
 
   private checkReminders(now: number) {
-    if (this.reminderMinutes <= 0) {
-      return;
-    }
     const leadMs = this.reminderMinutes * minute;
-    for (const [id, key] of Object.entries(this.contexts)) {
+    for (const [id, key] of Object.entries(this.reminders)) {
       const events = this.schedules.get(key)?.events ?? [];
       for (const event of events) {
         if (event.allDay) {
@@ -230,7 +252,7 @@ export class Calendar {
         const mins = Math.max(1, Math.round(remaining / minute));
         const body = `Starts in ${mins} ${mins === 1 ? 'minute' : 'minutes'} (${clock.format(event.start)})`;
         this.sidebar.notifyCalendarEvent(
-            id, eventKey, event.title, body, event.eid, event.meetingUrl);
+            id, eventKey, event.title, body, event.eid, event.meetingUrl, event.start);
       }
     }
   }
@@ -242,9 +264,12 @@ export class Calendar {
     }
     const now = Date.now();
     this.checkReminders(now);
+    const midnight = new Date(now).setHours(24, 0, 0, 0);
     for (const [id, key] of Object.entries(this.contexts)) {
       const tab = this.findTab(id);
-      const events = this.schedules.get(key)?.events ?? [];
+      // An event of tomorrow counts down in its last hour.
+      const events = (this.schedules.get(key)?.events ?? [])
+          .filter(event => event.start < midnight || event.start - now <= hour);
       const next = nearest(events, now);
       if (!tab || !next || !this.pills.includes(id) || tab.hasAttribute('changed-url')) {
         continue;
@@ -315,7 +340,8 @@ export class Calendar {
     iconButton(head, 'calendar-tool', 'close', 'Close', closePath,
         () => this.sidebar.calendar(this.anchor, 'close'));
 
-    const events = schedule.events.filter(event => event.end > now);
+    const midnight = new Date(now).setHours(24, 0, 0, 0);
+    const events = schedule.events.filter(event => event.end > now && event.start < midnight);
     const next = nearest(events, now);
     if (schedule.status === 'sign-in') {
       add(panel, 'p', 'calendar-note', 'Sign in to see your events here.');

@@ -9,7 +9,6 @@
 #include "open/live_folders.h"
 
 #include <algorithm>
-#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -55,6 +54,7 @@
 #include "net/base/url_util.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "net/url_request/redirect_info.h"
 #include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
@@ -67,6 +67,7 @@
 #include "third_party/re2/src/re2/re2.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
+#include "url/origin.h"
 
 namespace open_desktop::live_folders {
 
@@ -141,6 +142,8 @@ struct LiveFolderEntry {
   std::unique_ptr<network::SimpleURLLoader> icon_loader;
   uint64_t fetch_generation = 0;
   uint64_t icon_generation = 0;
+  // A fetch was due while the Space was locked.
+  bool fetch_on_unlock = false;
   base::OneShotTimer timer;
   std::vector<base::OnceCallback<void(bool)>> pending_callbacks;
 };
@@ -229,15 +232,23 @@ bool IsOfflineNetError(int net_error) {
          net_error == net::ERR_CONNECTION_TIMED_OUT;
 }
 
+// The entity for "&" goes last, so that text that shows an entity stays text.
 std::string UnescapeHtml(std::string text) {
-  base::ReplaceSubstringsAfterOffset(&text, 0, "&amp;", "&");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&lt;", "<");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&gt;", ">");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&quot;", "\"");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&#39;", "'");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&#x27;", "'");
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&amp;", "&");
   base::TrimWhitespaceASCII(text, base::TRIM_ALL, &text);
   return text;
+}
+
+// The text inside an element, without the tags in it.
+std::string TextOfHtml(std::string html) {
+  const re2::RE2 tag(R"RE(<(?:[^>"]|"[^"]*")*>)RE", re2::RE2::Latin1);
+  re2::RE2::GlobalReplace(&html, tag, "");
+  return base::CollapseWhitespaceASCII(UnescapeHtml(std::move(html)), false);
 }
 
 std::string RepoFromGitHubUrl(const GURL& url) {
@@ -259,55 +270,63 @@ bool LooksLikeGitHubLoginPage(const std::string& html) {
          html.contains("name=\"login\"");
 }
 
-bool ParseGitHubHtml(const std::string& html,
-                     const GURL& base_url,
-                     int max_items,
-                     std::vector<FeedItem>* out_items) {
-  if (LooksLikeGitHubLoginPage(html))
-    return false;
-  static constexpr auto kPatterns = std::to_array<std::string_view>({
-      R"RE(<a\b[^>]*data-testid="issue-listitem-title-link"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>)RE",
-      R"RE(<a\b[^>]*href="([^"]+)"[^>]*data-testid="issue-listitem-title-link"[^>]*>([^<]+)</a>)RE",
-      R"RE(<a\b[^>]*id="issue_\d+_link"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>)RE",
-      R"RE(<a\b[^>]*href="([^"]+)"[^>]*id="issue_\d+_link"[^>]*>([^<]+)</a>)RE",
-  });
+// The results of a GitHub page. An empty list means that GitHub said there are
+// none. Without a value we do not know the page, and nothing may close.
+std::optional<std::vector<FeedItem>> ParseGitHubHtml(std::string html,
+                                                     const GURL& base_url,
+                                                     int max_items) {
+  // Scripts and templates are not on the page, and can hold any markup.
+  const re2::RE2 hidden(
+      R"RE((?is)<(?:script|template)\b.*?</(?:script|template)>)RE",
+      re2::RE2::Latin1);
+  re2::RE2::GlobalReplace(&html, hidden, "");
+
+  const re2::RE2 link(R"RE((?is)<a\b((?:[^>"]|"[^"]*")*)>(.*?)</a>)RE",
+                      re2::RE2::Latin1);
+  const re2::RE2 title_link(
+      R"RE((?i)(?:^|\s)(?:data-testid="issue-listitem-title-link"|id="issue_[^"]*"))RE",
+      re2::RE2::Latin1);
+  const re2::RE2 href(R"RE((?i)(?:^|\s)href="([^"]+)")RE", re2::RE2::Latin1);
+  std::vector<FeedItem> items;
   base::flat_set<std::string> seen;
-  for (std::string_view pattern : kPatterns) {
-    re2::RE2 regex(pattern);
-    std::string_view input(html);
+  std::string_view input(html);
+  std::string attributes;
+  std::string inner;
+  while (static_cast<int>(items.size()) < max_items &&
+         re2::RE2::FindAndConsume(&input, link, &attributes, &inner)) {
     std::string raw_href;
-    std::string raw_title;
-    while (re2::RE2::FindAndConsume(&input, regex, &raw_href, &raw_title)) {
-      if (static_cast<int>(out_items->size()) >= max_items)
-        break;
-      GURL resolved = base_url.Resolve(UnescapeHtml(raw_href));
-      if (!resolved.is_valid() || !resolved.SchemeIsHTTPOrHTTPS())
-        continue;
-      std::string id = std::string(resolved.path());
-      if (id.empty())
-        id = resolved.spec();
-      if (!seen.insert(id).second)
-        continue;
-      std::string title = UnescapeHtml(raw_title);
-      if (title.empty())
-        title = resolved.spec();
-      std::string sublabel = RepoFromGitHubUrl(resolved);
-      out_items->push_back({std::move(id), std::move(title),
-                            std::move(sublabel), std::move(resolved)});
+    if (!re2::RE2::PartialMatch(attributes, title_link) ||
+        !re2::RE2::PartialMatch(attributes, href, &raw_href)) {
+      continue;
     }
-    if (!out_items->empty())
-      break;
+    GURL resolved = base_url.Resolve(UnescapeHtml(std::move(raw_href)));
+    if (!resolved.is_valid() || !resolved.SchemeIsHTTPOrHTTPS())
+      continue;
+    std::string id(resolved.path());
+    if (!seen.insert(id).second)
+      continue;
+    std::string title = TextOfHtml(inner);
+    if (title.empty())
+      title = resolved.spec();
+    std::string sublabel = RepoFromGitHubUrl(resolved);
+    items.push_back({std::move(id), std::move(title), std::move(sublabel),
+                     std::move(resolved)});
   }
-  return true;
+  const re2::RE2 no_results(
+      R"RE((?is)\bclass="[^"]*blankslate[^"]*".{0,800}?\bno results\b)RE",
+      re2::RE2::Latin1);
+  if (items.empty() && !re2::RE2::PartialMatch(html, no_results))
+    return std::nullopt;
+  return items;
 }
 
-bool ParseGitHubJson(const base::Value& root,
-                     const GURL& base_url,
-                     int max_items,
-                     std::vector<FeedItem>* out_items) {
+// The same for GitHub's JSON answer.
+std::optional<std::vector<FeedItem>> ParseGitHubJson(const base::Value& root,
+                                                     const GURL& base_url,
+                                                     int max_items) {
   const auto* dict = root.GetIfDict();
   if (!dict)
-    return false;
+    return std::nullopt;
   const base::ListValue* results = nullptr;
   if (const auto* payload = dict->FindDict("payload")) {
     if (const auto* route =
@@ -322,16 +341,20 @@ bool ParseGitHubJson(const base::Value& root,
   if (!results)
     results = dict->FindList("items");
   if (!results)
-    return false;
+    return std::nullopt;
 
+  std::vector<FeedItem> items;
   base::flat_set<std::string> seen;
   for (const auto& entry_val : *results) {
-    if (static_cast<int>(out_items->size()) >= max_items)
+    if (static_cast<int>(items.size()) >= max_items)
       break;
     const auto* item = entry_val.GetIfDict();
     if (!item)
       continue;
-    const auto* raw_url = item->FindString("url");
+    // The pull request dashboard calls it "permalink".
+    const auto* raw_url = item->FindString("permalink");
+    if (!raw_url)
+      raw_url = item->FindString("url");
     if (!raw_url)
       raw_url = item->FindString("html_url");
     if (!raw_url)
@@ -368,12 +391,15 @@ bool ParseGitHubJson(const base::Value& root,
     }
     if (sublabel.empty())
       sublabel = RepoFromGitHubUrl(resolved);
-    out_items->push_back({std::move(id), std::move(title), std::move(sublabel),
-                          std::move(resolved)});
+    items.push_back({std::move(id), std::move(title), std::move(sublabel),
+                     std::move(resolved)});
   }
-  return true;
+  if (items.empty() && !results->empty())
+    return std::nullopt;
+  return items;
 }
 
+// False for a document that is not a feed, or whose items we cannot read.
 bool ParseFeedXml(const base::Value& root,
                   int max_items,
                   int64_t time_range_ms,
@@ -429,6 +455,8 @@ bool ParseFeedXml(const base::Value& root,
         }
       }
       nodes = FindChildrenByLocalName(*channel, "item");
+    } else {
+      return false;
     }
   } else {
     if (const auto* channel = FindChildByLocalName(root, "channel")) {
@@ -445,11 +473,16 @@ bool ParseFeedXml(const base::Value& root,
       }
     }
     nodes = FindChildrenByLocalName(root, "item");
+    // Other RDF documents have neither.
+    if (nodes.empty() && !FindChildByLocalName(root, "channel")) {
+      return false;
+    }
   }
 
   const base::Time now = base::Time::Now();
   const base::Time cutoff = now - base::Milliseconds(time_range_ms);
   std::vector<std::pair<base::Time, FeedItem>> dated_items;
+  bool readable = nodes.empty();
 
   for (const auto* node : nodes) {
     std::string title;
@@ -515,6 +548,7 @@ bool ParseFeedXml(const base::Value& root,
     if (!base::Time::FromString(date_str.c_str(), &item_time)) {
       continue;
     }
+    readable = true;
     if (time_range_ms > 0 && item_time < cutoff) {
       continue;
     }
@@ -534,7 +568,7 @@ bool ParseFeedXml(const base::Value& root,
     }
     out_items->push_back(std::move(item));
   }
-  return true;
+  return readable;
 }
 
 BrowserWindowInterface* FindWindowForFolder(Profile* profile,
@@ -551,6 +585,26 @@ BrowserWindowInterface* FindWindowForFolder(Profile* profile,
     }
   }
   return nullptr;
+}
+
+// A person looks at this tab, hears it, or has work in it. A refresh leaves it
+// open, and a later one removes it.
+bool InUse(Profile* profile, tabs::TabInterface* tab) {
+  auto* contents = tab->GetContents();
+  if (tab->IsSplit() || contents->IsCurrentlyAudible() ||
+      contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
+    return true;
+  }
+  auto* peek = OpenTabData::From(tab).glance();
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetProfile() != profile || !WindowSpaces::MaybeFrom(window))
+      continue;
+    if (IsActiveInWindow(window, tab) ||
+        (peek && IsActiveInWindow(window, peek))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 class LiveFoldersService : public base::SupportsUserData::Data {
@@ -885,6 +939,40 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
   }
 
+  // A tab in `container` left GitHub's sign-in pages.
+  void OnGitHubSignIn(const std::string& container) {
+    std::vector<std::string> ids;
+    for (const auto& [id, entry] : entries_) {
+      if (!IsGitHubType(entry->type) || entry->last_error != "github-no-auth")
+        continue;
+      auto* window = FindWindowForFolder(profile_, id);
+      if (!window)
+        continue;
+      auto& spaces = WindowSpaces::From(window);
+      const auto* space = spaces.Find(spaces.FindFolder(id)->space);
+      if (space && space->container == container)
+        ids.push_back(id);
+    }
+    for (const auto& id : ids)
+      RefreshFolder(id, base::DoNothing());
+  }
+
+  bool HasPullRequests() const {
+    return std::ranges::any_of(entries_, [](const auto& entry) {
+      return entry.second->type == "github:pull-requests";
+    });
+  }
+
+  void OnSpacesUnlocked() {
+    std::vector<std::string> ids;
+    for (const auto& [id, entry] : entries_) {
+      if (entry->fetch_on_unlock)
+        ids.push_back(id);
+    }
+    for (const auto& id : ids)
+      RefreshFolder(id, base::DoNothing());
+  }
+
  private:
   void OnGitHubPrefChanged() {
     if (!profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
@@ -931,6 +1019,12 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       FailFetch(folder_id, "missing-space");
       return;
     }
+    if (spaces.Locked(space->id)) {
+      entry->fetch_on_unlock = true;
+      FinishFetch(folder_id, false);
+      return;
+    }
+    entry->fetch_on_unlock = false;
     if (IsGitHubType(entry->type) &&
         !profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
       FinishFetch(folder_id, false);
@@ -964,12 +1058,32 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     auto loader_factory = partition->GetURLLoaderFactoryForBrowserProcess();
     entry->loader = network::SimpleURLLoader::Create(
         std::move(request), kLiveFolderTrafficAnnotation);
+    if (IsGitHubType(entry->type)) {
+      entry->loader->SetOnRedirectCallback(
+          base::BindRepeating(&LiveFoldersService::OnGitHubRedirect,
+                              weak_.GetWeakPtr(), folder_id, generation));
+    }
     NotifyWindow(folder_id);
     entry->loader->DownloadToString(
         loader_factory.get(),
         base::BindOnce(&LiveFoldersService::OnFetchComplete,
                        weak_.GetWeakPtr(), folder_id, generation),
         kMaxResponseBytes);
+  }
+
+  // GitHub sends a person without a session to another host, for example to the
+  // sign-in of a company. The loader ends here, before it follows.
+  void OnGitHubRedirect(const std::string& folder_id,
+                        uint64_t generation,
+                        const GURL& from,
+                        const net::RedirectInfo& info,
+                        const network::mojom::URLResponseHead&,
+                        std::vector<std::string>*) {
+    auto it = entries_.find(folder_id);
+    if (it != entries_.end() && it->second->fetch_generation == generation &&
+        !url::Origin::Create(from).IsSameOriginWith(info.new_url)) {
+      FailFetch(folder_id, "github-no-auth");
+    }
   }
 
   void StartIconFetch(const std::string& folder_id,
@@ -1055,7 +1169,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     const int status = response->headers->response_code();
     const GURL final_url = entry->loader->GetFinalURL();
     if (IsGitHubType(entry->type)) {
-      if (status == 401 || status == 403 || status == 404 ||
+      if (status == 401 || status == 404 ||
           final_url.path().starts_with("/login") ||
           final_url.path().starts_with("/session")) {
         FailFetch(folder_id, "github-no-auth");
@@ -1070,25 +1184,31 @@ class LiveFoldersService : public base::SupportsUserData::Data {
           base::TrimWhitespaceASCII(*body, base::TRIM_LEADING);
       if (mime == "application/json" || trimmed.starts_with("{")) {
         auto parsed = base::JSONReader::Read(*body, base::JSON_PARSE_RFC);
-        std::vector<FeedItem> items;
-        if (!parsed.has_value() ||
-            !ParseGitHubJson(*parsed, final_url, entry->max_items, &items)) {
+        const auto items =
+            parsed ? ParseGitHubJson(*parsed, final_url, entry->max_items)
+                   : std::nullopt;
+        if (!items) {
           FailFetch(folder_id, "failed-fetch");
           return;
         }
-        ApplyFetchedItems(folder_id, items, FeedInfo());
+        ApplyFetchedItems(folder_id, *items, FeedInfo());
         return;
       }
       if (!mime.starts_with("text/html") && !mime.starts_with("text/plain")) {
         FailFetch(folder_id, "failed-fetch");
         return;
       }
-      std::vector<FeedItem> items;
-      if (!ParseGitHubHtml(*body, final_url, entry->max_items, &items)) {
+      if (LooksLikeGitHubLoginPage(*body)) {
         FailFetch(folder_id, "github-no-auth");
         return;
       }
-      ApplyFetchedItems(folder_id, items, FeedInfo());
+      const auto items =
+          ParseGitHubHtml(std::move(*body), final_url, entry->max_items);
+      if (!items) {
+        FailFetch(folder_id, "failed-fetch");
+        return;
+      }
+      ApplyFetchedItems(folder_id, *items, FeedInfo());
       return;
     }
     if (status != 200 || !body || !final_url.SchemeIsHTTPOrHTTPS()) {
@@ -1149,6 +1269,12 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       FailFetch(folder_id, "missing-space");
       return;
     }
+    // The Space was locked while the answer was on its way.
+    if (spaces.Locked(space->id)) {
+      entry->fetch_on_unlock = true;
+      FinishFetch(folder_id, false);
+      return;
+    }
     if (folder->name.empty() && !feed_info.title.empty()) {
       spaces.RenameFolder(window, folder_id, feed_info.title);
     }
@@ -1194,10 +1320,6 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
 
     const std::string prefix = folder_id + ":";
-    std::erase_if(item_sublabels_, [&](const auto& pair) {
-      return pair.first.starts_with(prefix) && !fresh_ids.contains(pair.first);
-    });
-
     // Prune dismissed items that are no longer in a non-empty feed.
     if (!items.empty()) {
       std::erase_if(dismissed_items_, [&](const std::string& id) {
@@ -1208,6 +1330,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     auto* strip = window->GetTabStripModel();
     std::vector<tabs::TabHandle> to_remove;
     base::flat_set<std::string> existing_ids;
+    base::flat_set<std::string> kept_ids;
     for (auto* tab : SidebarTabs(window)) {
       const auto& data = OpenTabData::From(tab);
       if (data.folder() != folder_id ||
@@ -1216,11 +1339,18 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       }
       const std::string& comp_id = *data.live_folder_item_id();
       if (!fresh_ids.contains(comp_id)) {
-        to_remove.push_back(tab->GetHandle());
+        if (InUse(profile_, tab))
+          kept_ids.insert(comp_id);
+        else
+          to_remove.push_back(tab->GetHandle());
       } else {
         existing_ids.insert(comp_id);
       }
     }
+    std::erase_if(item_sublabels_, [&](const auto& pair) {
+      return pair.first.starts_with(prefix) &&
+             !fresh_ids.contains(pair.first) && !kept_ids.contains(pair.first);
+    });
 
     for (const auto& item : items) {
       const std::string comp_id = folder_id + ":" + item.id;
@@ -1500,6 +1630,18 @@ void RecordDismissal(Profile* profile, const std::string& composite_item_id) {
 
 void OnFolderDeleted(Profile* profile, const std::string& folder_id) {
   LiveFoldersService::From(profile).DeleteFolder(folder_id);
+}
+
+void OnGitHubSignIn(Profile* profile, const std::string& container) {
+  LiveFoldersService::From(profile).OnGitHubSignIn(container);
+}
+
+bool HasPullRequests(Profile* profile) {
+  return LiveFoldersService::From(profile).HasPullRequests();
+}
+
+void OnSpacesUnlocked(Profile* profile) {
+  LiveFoldersService::From(profile).OnSpacesUnlocked();
 }
 
 void Initialize(Profile* profile) {

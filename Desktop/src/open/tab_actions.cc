@@ -12,7 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/supports_user_data.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
@@ -1893,25 +1893,9 @@ constexpr char kCalendarEnabled[] = "open.integrations.google_calendar.enabled";
 constexpr char kCalendarPrompted[] =
     "open.integrations.google_calendar.prompted";
 constexpr char kPills[] = "open.integrations.pills";
-constexpr char kCalendarRemindersKey[] =
-    "open.integrations.google_calendar.reminders";
-
-struct CalendarReminders : base::SupportsUserData::Data {
-  std::set<std::string> sent;
-
-  static CalendarReminders* For(Profile* profile, bool create) {
-    if (!profile || profile->IsOffTheRecord())
-      return nullptr;
-    auto* data = static_cast<CalendarReminders*>(
-        profile->GetUserData(kCalendarRemindersKey));
-    if (!data && create) {
-      auto created = std::make_unique<CalendarReminders>();
-      data = created.get();
-      profile->SetUserData(kCalendarRemindersKey, std::move(created));
-    }
-    return data;
-  }
-};
+// Sent reminders by event, with the start of the event.
+constexpr char kRemindersSent[] =
+    "open.integrations.google_calendar.reminders_sent";
 
 }  // namespace
 
@@ -2013,16 +1997,49 @@ base::DictValue CalendarPanel(BrowserWindowInterface* window,
                OpenTabData::From(last).pinned_entry() && CalendarPill(last));
 }
 
-bool MarkCalendarReminderSent(Profile* profile, std::string_view event_key) {
-  auto* reminders = CalendarReminders::For(profile, /*create=*/true);
-  if (!reminders || event_key.empty())
+Panes CalendarReminderTabs(Profile* profile) {
+  Panes tabs;
+  for (auto* window : GetAllBrowserWindowInterfaces()) {
+    const auto* spaces = WindowSpaces::MaybeFrom(window);
+    if (window->GetProfile() != profile ||
+        window->GetType() != BrowserWindowInterface::TYPE_NORMAL || !spaces ||
+        spaces->little() || spaces->closing())
+      continue;
+    for (auto* tab : *window->GetTabStripModel()) {
+      if (CalendarAnchor(tab) && !OpenTabData::From(tab).Locked(*spaces))
+        tabs.push_back(tab);
+    }
+  }
+  return tabs;
+}
+
+bool MarkCalendarReminderSent(Profile* profile,
+                              const std::string& event_key,
+                              base::Time start) {
+  // An older one is forgotten at once and would come again.
+  const auto oldest = base::Time::Now() - base::Days(1);
+  if (profile->IsOffTheRecord() || event_key.empty() || start < oldest)
     return false;
-  return reminders->sent.emplace(event_key).second;
+  auto* prefs = profile->GetPrefs();
+  if (prefs->GetDict(kRemindersSent).contains(event_key))
+    return false;
+  {
+    ScopedDictPrefUpdate update(prefs, kRemindersSent);
+    base::DictValue kept;
+    for (const auto [key, value] : *update) {
+      if (value.GetIfDouble().value_or(0) >= oldest.InMillisecondsFSinceUnixEpoch())
+        kept.Set(key, value.Clone());
+    }
+    kept.Set(event_key, start.InMillisecondsFSinceUnixEpoch());
+    *update = std::move(kept);
+  }
+  // The next start must know it, also after a crash.
+  prefs->CommitPendingWrite();
+  return true;
 }
 
 int CalendarReminderCount(Profile* profile) {
-  auto* reminders = CalendarReminders::For(profile, /*create=*/false);
-  return reminders ? static_cast<int>(reminders->sent.size()) : 0;
+  return static_cast<int>(profile->GetPrefs()->GetDict(kRemindersSent).size());
 }
 
 }  // namespace open_desktop

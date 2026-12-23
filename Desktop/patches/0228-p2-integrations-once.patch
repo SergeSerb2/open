@@ -1,0 +1,11 @@
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -2380,6 +2380,8 @@
+   registry->RegisterBooleanPref("open.integrations.github.enabled", false);
+   registry->RegisterBooleanPref("open.integrations.github.prompted", false);
+   registry->RegisterIntegerPref("open.integrations.google_calendar.reminder_minutes", 5);
++  registry->RegisterDictionaryPref("open.integrations.google_calendar.reminders_sent");
++  registry->RegisterDictionaryPref("open.integrations.offers_shown");
+   registry->RegisterBooleanPref("open.library.media.enabled", false);
+   registry->RegisterStringPref("open.library.media.folders", "downloads,documents,pictures");
+   registry->RegisterBooleanPref("open.view.sidebar_expanded", true);

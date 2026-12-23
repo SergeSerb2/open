@@ -144,6 +144,9 @@ struct SidebarModel {
   bool calendar_prompt;
   int32 calendar_reminder_minutes;
   map<string, string> calendar_contexts;
+  // The Calendar tabs that can send reminders: also those of other Spaces and
+  // windows, but none of a locked Space.
+  map<string, string> calendar_reminders;
   bool media_bar_visible;
   array<MediaCard> media_cards;
   bool show_new_tab;
@@ -314,6 +317,8 @@ interface Sidebar {
   RenameTab(string id, string text) => (bool accepted);
   Calendar(string id, string action);
   RespondIntegrationOffer(string service, bool accept);
+  // The offer is on screen for the first time.
+  IntegrationOfferShown(string service);
 FetchAgenda(string id, string dates, string zone) => (string status, string html);
   OpenEvent(string id, string event_id);
   OpenMeeting(string id, string meeting_url);
@@ -322,7 +327,8 @@ FetchAgenda(string id, string dates, string zone) => (string status, string html
                       string title,
                       string body,
                       string event_id,
-                      string meeting_url);
+                      string meeting_url,
+                      double start_ms);
   SetPill(string id, bool enabled);
   UnloadOtherSpaces();
   ImportFile(string source, string json) => (bool accepted);
