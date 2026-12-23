@@ -726,7 +726,7 @@ class Flows:
         self.browser.quit()
         backup = self.store.with_name("Open Sidebar.bak")
         good = self.store.read_bytes()
-        for path, version in ((self.store, 1), (self.store, 3), (backup, 1)):
+        for path, version in ((self.store, 1), (self.store, 4), (backup, 1)):
             self.store.write_bytes(good)
             backup.write_bytes(good)
             if not self.negative:

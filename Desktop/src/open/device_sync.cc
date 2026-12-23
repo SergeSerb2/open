@@ -940,8 +940,9 @@ Dict ApplySidebar(Window* window, const List& records, const Dict* uploaded) {
           entry->GetVirtualURL() != previous_pin->virtual_url();
       if (state.kind() != kind || state.space() != space ||
           state.folder().value_or("") != folder) {
+        // The split comes back below. Its panes keep the shape of their grid.
         if (auto split = tab->GetSplit())
-          Unsplit(strip, *split);
+          strip->RemoveSplit(*split);
         state.SetKind(tab, kind);
         state.Move(tab, space);
         state.SetFolder(tab, f);

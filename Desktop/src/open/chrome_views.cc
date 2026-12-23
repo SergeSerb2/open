@@ -76,6 +76,8 @@
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/rrect_f.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/vector2d.h"
 #include "ui/gfx/image/canvas_image_source.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/shadow_value.h"
@@ -957,8 +959,8 @@ bool IsPaneSiteButton(BrowserView* owner, gfx::Point point) {
 }
 
 constexpr int kPaneDragThreshold = 8;
-constexpr int kPanePictureWidth = 160;
-constexpr int kPanePictureHeight = 90;
+// The lifted picture of a pane keeps the pane's shape inside this box.
+constexpr gfx::Size kPanePictureBox(180, 120);
 constexpr float kPanePictureRadius = 10.f;
 constexpr int kPanePictureOffset = 16;
 
@@ -1247,8 +1249,8 @@ class SplitPaneHeader : public views::View,
     if (drag_picture_) {
       drag_picture_->SetBounds(gfx::Rect(point.x() + kPanePictureOffset,
                                          point.y() + kPanePictureOffset,
-                                         kPanePictureWidth,
-                                         kPanePictureHeight));
+                                         picture_size_.width(),
+                                         picture_size_.height()));
     }
     ContentsContainerView* over = nullptr;
     for (ContentsContainerView* pane :
@@ -1360,10 +1362,16 @@ class SplitPaneHeader : public views::View,
     params.activatable = views::Widget::InitParams::Activatable::kNo;
     params.shadow_type = views::Widget::InitParams::ShadowType::kDrop;
     params.accept_events = false;
-    params.bounds =
-        gfx::Rect(point.x() + kPanePictureOffset,
-                  point.y() + kPanePictureOffset, kPanePictureWidth,
-                  kPanePictureHeight);
+    picture_size_ = kPanePictureBox;
+    if (const gfx::Size pane = contents_view_->size(); !pane.IsEmpty()) {
+      const float fit =
+          std::min(kPanePictureBox.width() / static_cast<float>(pane.width()),
+                   kPanePictureBox.height() / static_cast<float>(pane.height()));
+      picture_size_ = gfx::ScaleToCeiledSize(pane, fit);
+    }
+    params.bounds = gfx::Rect(point + gfx::Vector2d(kPanePictureOffset,
+                                                    kPanePictureOffset),
+                              picture_size_);
     picture->Init(std::move(params));
     drag_picture_view_ = picture->SetContentsView(
         std::make_unique<PaneDragPicture>(
@@ -1379,8 +1387,7 @@ class SplitPaneHeader : public views::View,
                               .device_scale_factor();
       rwhv->CopyFromSurface(
           gfx::Rect(),
-          gfx::Size(base::ClampRound(kPanePictureWidth * scale),
-                    base::ClampRound(kPanePictureHeight * scale)),
+          gfx::ScaleToRoundedSize(picture_size_, scale),
           base::Seconds(2),
           base::BindOnce(&SplitPaneHeader::OnDragThumbnail,
                          drag_weak_.GetWeakPtr()));
@@ -1679,6 +1686,7 @@ class SplitPaneHeader : public views::View,
   std::unique_ptr<views::Widget> swap_place_;
   std::unique_ptr<views::Widget> drag_picture_;
   raw_ptr<PaneDragPicture> drag_picture_view_ = nullptr;
+  gfx::Size picture_size_;
   raw_ptr<IconButton> back_ = nullptr;
   raw_ptr<IconButton> forward_ = nullptr;
   raw_ptr<IconButton> reload_ = nullptr;

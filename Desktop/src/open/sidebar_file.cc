@@ -30,6 +30,9 @@ namespace {
 
 constexpr char kKey[] = "open.sidebar_file";
 constexpr int kVersion = 2;
+// Version 3 has a split in Essentials. A build that does not know such a split
+// must leave the file alone, so only a document with one gets this number.
+constexpr int kEssentialSplitVersion = 3;
 constexpr base::TimeDelta kFirstRetry = base::Seconds(1);
 constexpr base::TimeDelta kLastRetry = base::Minutes(1);
 
@@ -102,12 +105,42 @@ bool ValidLayout(const base::DictValue& document,
   return true;
 }
 
+bool KnownVersion(const base::DictValue& document) {
+  const auto version = document.FindInt("version");
+  return version == kVersion || version == kEssentialSplitVersion;
+}
+
+// An Essential has no Space.
+bool HasEssentialSplit(const base::DictValue& document) {
+  const auto* tabs = document.FindList("tabs");
+  const auto* splits = document.FindList("splits");
+  if (!tabs || !splits) {
+    return false;
+  }
+  std::set<std::string> essentials;
+  for (const auto& value : *tabs) {
+    const auto* tab = value.GetIfDict();
+    const auto* id = tab ? tab->FindString("id") : nullptr;
+    const auto* space = tab ? tab->FindString("space") : nullptr;
+    if (id && space && space->empty()) {
+      essentials.insert(*id);
+    }
+  }
+  return std::ranges::any_of(*splits, [&](const base::Value& value) {
+    const auto* split = value.GetIfDict();
+    const auto* panes = split ? split->FindList("tabs") : nullptr;
+    return panes && std::ranges::any_of(*panes, [&](const base::Value& pane) {
+             return pane.is_string() && essentials.contains(pane.GetString());
+           });
+  });
+}
+
 bool Valid(const base::DictValue& document) {
   const auto* tabs = document.FindList("tabs");
   const auto* splits = document.FindList("splits");
   SpaceIds space_ids;
   Rows by_id, tabs_by_id;
-  if (document.FindInt("version") != kVersion || !tabs || !splits ||
+  if (!KnownVersion(document) || !tabs || !splits ||
       !Uuid(document, "id") || !ValidLayout(document, space_ids, by_id))
     return false;
 
@@ -177,8 +210,7 @@ Copy ReadCopy(const base::FilePath& path,
   auto document = base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC);
   if (!document)
     return Copy::kDamaged;
-  if (document->contains("version") &&
-      document->FindInt("version") != kVersion)
+  if (document->contains("version") && !KnownVersion(*document))
     return Copy::kUnknown;
   if (!Valid(*document))
     return Copy::kDamaged;
@@ -364,7 +396,8 @@ bool SidebarFile::Write(base::DictValue document) {
   if (!loaded_ || found_ == Found::kUnknownVersion ||
       found_ == Found::kUnreadable)
     return false;
-  document.Set("version", kVersion);
+  document.Set("version",
+               HasEssentialSplit(document) ? kEssentialSplitVersion : kVersion);
   document.Set("id", id_);
   // An unchanged document is on disk, on its way, or has a retry waiting.
   const bool unchanged = document_ && *document_ == document;

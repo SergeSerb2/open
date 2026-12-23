@@ -16,6 +16,7 @@ Verifies Split View, second round:
 """
 
 import argparse
+import json
 import sys
 import time
 import traceback
@@ -148,6 +149,9 @@ class Flows:
         res = self.drag_pane(a, pb)
         assert res["lifted"], res
         assert res["picture_width"] > 0 and res["picture_height"] > 0, res
+        # The picture has the shape of the page: two tall panes give a tall picture.
+        shape = res["picture_width"] / res["picture_height"]
+        assert abs(shape - pb["width"] / pb["height"]) < 0.1, (res, pb)
         assert res["target"] == b, res
         wait_until(lambda: self.split_panes(a) == [b, a], timeout=5, what="2-pane swap [b, a]")
         assert self.call("tab.get", tab=a)["split_id"] == s2
@@ -348,6 +352,9 @@ class Flows:
 
         # Survives full restart as an Essential split.
         self.browser.quit()
+        # An older version must leave a file with such a split alone.
+        store = json.loads((self.browser.profile_dir / "Default" / "Open Sidebar").read_text())
+        assert store["version"] == 3, store["version"]
         self.browser.relaunch()
         self.window = self.call("window.list")[0]["id"]
         wait_until(

@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -175,8 +176,24 @@ class WindowSiteFeatures : public TabStripModelObserver,
   }
 
   void OnSeparateEssentialsChanged() {
-    WindowSpaces::From(window_).SetSeparateEssentials(
-        window_->GetProfile()->GetPrefs()->GetBoolean(kSeparateEssentialsPref));
+    const bool separate =
+        window_->GetProfile()->GetPrefs()->GetBoolean(kSeparateEssentialsPref);
+    if (separate) {
+      // Each container gets its own Essentials. A split cannot be in two.
+      auto* strip = window_->GetTabStripModel();
+      std::set<split_tabs::SplitTabId> mixed;
+      for (auto* tab : *strip) {
+        const auto& data = OpenTabData::From(tab);
+        if (data.kind() == TabKind::kEssential && tab->IsSplit() &&
+            data.container() !=
+                OpenTabData::From(SplitPanes(tab).front()).container()) {
+          mixed.insert(*tab->GetSplit());
+        }
+      }
+      for (const auto& split : mixed)
+        Unsplit(strip, split);
+    }
+    WindowSpaces::From(window_).SetSeparateEssentials(separate);
   }
 
   void AttachBoostObserver(tabs::TabInterface* tab) {

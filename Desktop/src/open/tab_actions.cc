@@ -820,9 +820,9 @@ std::string SplitWithNewTab(Panes panes, std::string_view layout) {
   }
   const TabKind kind = place.kind();
   if (kind == TabKind::kEssential) {
-    if (panes.size() != 1)
-      return "incompatible-tabs";
-    panes = {CopyToSpace(source)};
+    // The tile stays. Copies of its pages go into the Space.
+    for (auto*& pane : panes)
+      pane = CopyToSpace(pane);
   }
   const auto folder = place.folder();
   auto* strip = window->GetTabStripModel();
