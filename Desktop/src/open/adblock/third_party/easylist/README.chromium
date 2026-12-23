@@ -1,0 +1,11 @@
+Name: EasyList and EasyPrivacy
+URL: https://easylist.to/
+Version: 202612230217 and 202612230210
+Update Mechanism: Manual
+License: CC-BY-SA-3.0
+License File: LICENSE
+Shipped: yes
+Security Critical: yes
+
+Description:
+The EasyList authors' network and element rules, compiled into easylist.dat.
