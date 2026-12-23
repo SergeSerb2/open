@@ -38,6 +38,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,8 @@ DEFAULT_MODELS_CANDIDATES = (
 )
 
 FORBIDDEN_CDN_HEADERS = frozenset({"cookie", "referer", "origin", "authorization", "x-client-data"})
+BAR_URL = "chrome://open-sidebar/overlays/translate/translate.html"
+ENGINE_URL = "chrome-untrusted://open-translate-engine/"
 GOOGLE_TRANSLATE_HOSTS = frozenset(
     {
         "translate.googleapis.com",
@@ -105,10 +108,12 @@ def _build_rich_french_page() -> bytes:
       <input id="pwd" type="password" value="motdepasse-secret">
     </main>
     <script>
-      window.__linkClicks = 0;
+      // page.eval runs in an isolated world: it shares the DOM, not the globals.
+      const counters = document.documentElement.dataset;
+      counters.linkClicks = 0;
       document.getElementById('main-link').addEventListener('click', (e) => {
         e.preventDefault();
-        window.__linkClicks += 1;
+        counters.linkClicks = Number(counters.linkClicks) + 1;
       });
     </script>
     """
@@ -160,12 +165,17 @@ def _build_spa_french_page() -> bytes:
       <div id="feed"></div>
     </main>
     <script>
-      window.__stableMutations = 0;
+      // page.eval runs in an isolated world: it shares the DOM and its events,
+      // not the globals.
+      const counters = document.documentElement.dataset;
       const stableEl = document.getElementById('stable');
-      const obs = new MutationObserver(() => { window.__stableMutations += 1; });
+      const obs = new MutationObserver(() => {
+        counters.stableMutations = Number(counters.stableMutations) + 1;
+      });
       obs.observe(stableEl, {childList: true, characterData: true, subtree: true});
-      window.resetStableMutations = () => { window.__stableMutations = 0; };
-      window.appendMore = () => {
+      document.addEventListener('append-more', () => {
+        obs.takeRecords();
+        counters.stableMutations = 0;
         document.getElementById('mutable').textContent =
           "Le message dynamique a changé pour annoncer l'arrivée du prochain train à quai.";
         const feed = document.getElementById('feed');
@@ -178,8 +188,7 @@ def _build_spa_french_page() -> bytes:
           p.textContent = text;
           feed.appendChild(p);
         }
-        return true;
-      };
+      });
     </script>
     """
     return _html_page("fr", "Application dynamique", body)
@@ -393,6 +402,12 @@ def resolve_models_dir(explicit: Path | None) -> Path:
     )
 
 
+def _devtools_targets(browser: OpenBackend, url_prefix: str) -> list[dict[str, Any]]:
+    port = (browser.profile_dir / "DevToolsActivePort").read_text().split()[0]
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as reply:
+        return [t for t in json.load(reply) if t["url"].startswith(url_prefix)]
+
+
 class TranslateFlows:
     def __init__(self, binary: Path, models_dir: Path, out_dir: Path) -> None:
         self.binary = binary
@@ -413,7 +428,7 @@ class TranslateFlows:
         pages = TranslateFixtureServer()
         proxy = RecordingProxy()
         cdn = MockModelCdn(self.models_dir, initial_serial=initial_serial) if with_cdn else None
-        extra_args = [*HEADLESS, *proxy.args]
+        extra_args = [*HEADLESS, *proxy.args, "--remote-debugging-port=0"]
         if cdn is not None:
             extra_args.extend(cdn.switches)
         if extra_switches:
@@ -483,12 +498,28 @@ class TranslateFlows:
             for node in cls._accessible_nodes(browser, window)
         )
 
-    @classmethod
-    def _has_translate_bar(cls, browser: OpenBackend, window: int) -> bool:
-        return any(
-            node.get("name") == "Translate bar"
-            for node in cls._accessible_nodes(browser, window)
-        )
+    @staticmethod
+    def _has_translate_bar(browser: OpenBackend) -> bool:
+        """Whether the overlay page of the bar exists and shows the bar.
+
+        The window's accessibility tree cannot tell: a WebView gives the node of
+        its page there, without the name of the view.
+        """
+        urls = [t["url"] for t in _devtools_targets(browser, BAR_URL)]
+        assert len(urls) <= 1, f"More than one translate bar: {urls}"
+        if not urls:
+            return False
+        with browser.devtools(urls[0]) as page:
+            return page(
+                "Runtime.evaluate",
+                expression="""(() => {
+                  const bar = document.querySelector('[data-open=translate-bar]');
+                  const box = bar?.getBoundingClientRect();
+                  return !!bar && bar.checkVisibility({visibilityProperty: true}) &&
+                         box.width > 0 && box.height > 0 && box.left >= 0 &&
+                         box.right <= innerWidth && box.bottom <= innerHeight;
+                })()""",
+            )["result"]["value"]
 
     def _wait_state(
         self,
@@ -532,12 +563,57 @@ class TranslateFlows:
             timeout=60.0,
         )
 
+    def _crash_engine_mid_batch(self, browser: OpenBackend, window: int, tab: str, *, times: int) -> None:
+        """Crash the engine `times` times while the same batch is unfinished.
+
+        translate.crash_engine also answers for an idle engine and for one whose
+        process still starts. Neither interrupts a batch, so wait for a loaded
+        engine page that has not crashed yet.
+        """
+        crashed: set[str] = set()
+
+        def live_engine() -> str | None:
+            fresh = [t["id"] for t in _devtools_targets(browser, ENGINE_URL) if t["id"] not in crashed]
+            if not fresh:
+                return None
+            with browser.devtools(ENGINE_URL) as page:
+                state = page("Runtime.evaluate", expression="document.readyState")["result"]["value"]
+            return fresh[0] if state == "complete" else None
+
+        # More than the page title, which alone is done at once.
+        self._wait_state(
+            browser,
+            tab,
+            lambda s: s["total_pieces"] > 1 and s["translated_pieces"] == 0,
+            what="first batch of page text in the engine",
+        )
+        for attempt in range(times):
+            engine = wait_until(live_engine, timeout=15.0, interval=0.02, what=f"live engine #{attempt + 1}")
+            st = browser.call("translate.state", tab=tab)
+            assert st["translated_pieces"] == 0, f"Batch ended before crash #{attempt + 1}: {st}"
+            assert browser.call("translate.crash_engine", window=window)["crashed"]
+            crashed.add(engine)
+
     def _eval(self, browser: OpenBackend, tab: str, js: str) -> Any:
         return browser.call("page.eval", target={"tab": tab}, js=js)
 
     def _assert_no_external_translate_hosts(self, proxy: RecordingProxy) -> None:
         bad = {h for h in proxy.hosts if h in GOOGLE_TRANSLATE_HOSTS or h not in ("127.0.0.1", "localhost")}
         assert not bad, f"Unexpected outbound hosts: {sorted(bad)}"
+
+    def _translated_headline(self, browser: OpenBackend, tab: str) -> str:
+        return wait_until(
+            lambda: self._eval(
+                browser,
+                tab,
+                """(() => {
+                  const text = document.getElementById('headline').textContent.toLowerCase();
+                  return /bibliothèque|verkehrsmuseum/.test(text) ? null : text;
+                })()""",
+            ),
+            timeout=20.0,
+            what="headline translated",
+        )
 
     # 1. PLAN.md §5.1: Rich HTML & revert
     def check_rich_html_revert(self) -> None:
@@ -564,7 +640,7 @@ class TranslateFlows:
                     nestedHref: nestedLink.getAttribute('href'),
                     hasBold: !!document.getElementById('bold-span'),
                     nestedIntact: !!document.querySelector('#nested-b #nested-link'),
-                    clicks: window.__linkClicks,
+                    clicks: Number(document.documentElement.dataset.linkClicks),
                     code: document.getElementById('code-block').textContent,
                     noTrans: document.getElementById('no-trans').textContent,
                     brand: document.getElementById('brand-span').textContent,
@@ -671,7 +747,7 @@ class TranslateFlows:
             self._translate_tab_with_download(browser, tab)
 
             stable_after_first = self._eval(browser, tab, "document.getElementById('stable').textContent")
-            self._eval(browser, tab, "window.resetStableMutations(); window.appendMore()")
+            self._eval(browser, tab, "document.dispatchEvent(new Event('append-more'))")
 
             wait_until(
                 lambda: self._eval(
@@ -693,7 +769,7 @@ class TranslateFlows:
             stable_check = self._eval(
                 browser,
                 tab,
-                "({text: document.getElementById('stable').textContent, muts: window.__stableMutations})",
+                "({text: document.getElementById('stable').textContent, muts: Number(document.documentElement.dataset.stableMutations)})",
             )
             assert stable_check["text"] == stable_after_first, stable_check
             assert stable_check["muts"] == 0, f"Existing stable node mutated/looped: {stable_check}"
@@ -709,14 +785,14 @@ class TranslateFlows:
                 timeout=10.0,
                 what="address field translate icon visible on French page",
             )
-            assert not self._has_translate_bar(browser, window), "Bar must not exist before ShowBar"
+            assert not self._has_translate_bar(browser), "Bar must not exist before ShowBar"
 
             browser.call("translate.action", tab=tab, action="show_bar")
             st = self._wait_state(
                 browser, tab, lambda s: s["bar_open"] and s["can_translate"], what="pair plan loaded"
             )
             wait_until(
-                lambda: self._has_translate_bar(browser, window),
+                lambda: self._has_translate_bar(browser),
                 timeout=10.0,
                 what="translate bar overlay mounted after ShowBar",
             )
@@ -727,7 +803,7 @@ class TranslateFlows:
             # Dismiss removes the overlay while keeping the address field icon.
             browser.call("translate.action", tab=tab, action="dismiss")
             wait_until(
-                lambda: not self._has_translate_bar(browser, window),
+                lambda: not self._has_translate_bar(browser),
                 timeout=10.0,
                 what="translate bar overlay removed after dismiss",
             )
@@ -735,7 +811,7 @@ class TranslateFlows:
 
             browser.call("translate.action", tab=tab, action="show_bar")
             wait_until(
-                lambda: self._has_translate_bar(browser, window),
+                lambda: self._has_translate_bar(browser),
                 timeout=10.0,
                 what="translate bar re-opens on second ShowBar",
             )
@@ -784,7 +860,7 @@ class TranslateFlows:
             st_blocked = browser.call("translate.state", tab=blocked_tab)
             assert st_blocked["state"] == "none", st_blocked
             assert not self._has_translate_icon(browser, window), "Icon must stay hidden on never-site"
-            assert not self._has_translate_bar(browser, window), "Bar must stay hidden on never-site"
+            assert not self._has_translate_bar(browser), "Bar must stay hidden on never-site"
 
             allowed_tab = self._open_page(browser, window, pages.url("/fr/rich", host="alt.test"))
             self._wait_state(browser, allowed_tab, lambda s: s["state"] == "offered", what="offered on alt.test")
@@ -804,7 +880,7 @@ class TranslateFlows:
             st_never_lang = browser.call("translate.state", tab=never_lang_tab)
             assert st_never_lang["state"] == "none", st_never_lang
             assert not self._has_translate_icon(browser, window), "Icon must stay hidden on never-lang"
-            assert not self._has_translate_bar(browser, window), "Bar must stay hidden on never-lang"
+            assert not self._has_translate_bar(browser), "Bar must stay hidden on never-lang"
 
             # Model removal deletes pair from store and disk.
             removed = browser.call("translate.models", window=window, action="remove", pair="fren")
@@ -885,11 +961,12 @@ class TranslateFlows:
                 what="serial 2 cached",
             )
             assert int(st["manifest_serial"]) == 2, st
+            translations_dir = browser.profile_dir / "Default" / "Translations"
+            meta_path = translations_dir / "manifest_meta.json"
+            wait_until(meta_path.is_file, timeout=10.0, what="serial 2 saved to disk")
 
             # Restart with manifest_meta.json aged > 7 days and serve a signed older manifest (serial=1).
             browser.quit()
-            translations_dir = browser.profile_dir / "Default" / "Translations"
-            meta_path = translations_dir / "manifest_meta.json"
             ten_days_ago_s = time.time() - 10 * 86400
             meta_path.write_text(
                 json.dumps({"fetched_at_ms": int(ten_days_ago_s * 1000)}),
@@ -940,16 +1017,11 @@ class TranslateFlows:
             browser.call("translate.action", tab=tab1, action="show_bar")
             self._wait_state(browser, tab1, lambda s: s["can_translate"], what="crash tab1 plan")
             browser.call("translate.action", tab=tab1, action="translate")
-            wait_until(
-                lambda: browser.call("translate.crash_engine", window=window)["crashed"],
-                timeout=15.0,
-                interval=0.05,
-                what="first engine crash injected",
-            )
+            self._crash_engine_mid_batch(browser, window, tab1, times=1)
             self._wait_state(
                 browser,
                 tab1,
-                lambda s: s["state"] == "translated",
+                lambda s: s["state"] == "translated" and s["translated_pieces"] > 1,
                 what="single auto-retry recovered to translated",
                 timeout=60.0,
             )
@@ -961,15 +1033,7 @@ class TranslateFlows:
             self._wait_state(browser, tab2, lambda s: s["can_translate"], what="crash tab2 plan")
             browser.call("translate.action", tab=tab2, action="translate")
 
-            for attempt in range(2):
-                wait_until(
-                    lambda: browser.call("translate.crash_engine", window=window)["crashed"],
-                    timeout=15.0,
-                    interval=0.05,
-                    what=f"engine crash #{attempt + 1}",
-                )
-                time.sleep(0.15)
-
+            self._crash_engine_mid_batch(browser, window, tab2, times=2)
             failed = self._wait_state(
                 browser,
                 tab2,
@@ -1004,6 +1068,9 @@ class TranslateFlows:
             tab_de = self._open_page(browser, window, pages.url("/de/rich", host="alt.test"))
             self._wait_state(browser, tab_fr, lambda s: s["detected_lang"] == "fr", what="tab_fr fr")
             self._wait_state(browser, tab_de, lambda s: s["detected_lang"] == "de", what="tab_de de")
+            # Page text is translated once it is near the visible area, so a hidden
+            # tab waits. Side by side, both pages need the engine at the same time.
+            browser.call("split.create", tabs=[tab_fr, tab_de], layout="vsep")
             browser.call("translate.action", tab=tab_fr, action="show_bar")
             browser.call("translate.action", tab=tab_de, action="show_bar")
             self._wait_state(browser, tab_fr, lambda s: s["can_translate"], what="tab_fr plan")
@@ -1015,8 +1082,7 @@ class TranslateFlows:
             self._wait_state(browser, tab_fr, lambda s: s["state"] == "translated", what="tab_fr translated")
             self._wait_state(browser, tab_de, lambda s: s["state"] == "translated", what="tab_de translated")
 
-            fr_text = self._eval(browser, tab_fr, "document.getElementById('headline').textContent").lower()
-            de_text = self._eval(browser, tab_de, "document.getElementById('headline').textContent").lower()
+            fr_text, de_text = (self._translated_headline(browser, tab) for tab in (tab_fr, tab_de))
             assert "library" in fr_text and "museum" not in fr_text, fr_text
             assert "museum" in de_text and "library" not in de_text, de_text
 
@@ -1100,13 +1166,13 @@ class TranslateFlows:
             assert st["bar_open"] is False, st
             assert st["state"] == "none", st
             assert not self._has_translate_icon(browser, window), "Icon must not exist without server address"
-            assert not self._has_translate_bar(browser, window), "Bar must not exist without server address"
+            assert not self._has_translate_bar(browser), "Bar must not exist without server address"
 
             # Attempting to open the bar stays a no-op.
             st_after = browser.call("translate.action", tab=tab, action="show_bar")
             assert st_after["bar_open"] is False and st_after["state"] == "none", st_after
             assert not self._has_translate_icon(browser, window), "Icon must stay absent after show_bar"
-            assert not self._has_translate_bar(browser, window), "Bar must stay absent after show_bar"
+            assert not self._has_translate_bar(browser), "Bar must stay absent after show_bar"
 
             # On macOS, the menu bar Translate entry must not be enabled/invocable.
             if sys.platform == "darwin":
@@ -1229,14 +1295,7 @@ class TranslateFlows:
             self._wait_state(browser, tab, lambda s: s["can_translate"], what="plan ready")
             browser.call("translate.action", tab=tab, action="translate")
 
-            for attempt in range(2):
-                wait_until(
-                    lambda: browser.call("translate.crash_engine", window=window)["crashed"],
-                    timeout=15.0,
-                    interval=0.05,
-                    what=f"crash #{attempt + 1} for retry_after_failure",
-                )
-                time.sleep(0.15)
+            self._crash_engine_mid_batch(browser, window, tab, times=2)
             failed = self._wait_state(browser, tab, lambda s: s["state"] == "failed", what="failed state")
             assert failed["error_code"] == "engine_crashed", failed
 
@@ -1328,12 +1387,14 @@ class TranslateFlows:
                 browser.quit()
 
             assert netlog_path.is_file(), f"Missing Chromium NetLog at {netlog_path}"
-            netlog_text = netlog_path.read_text(encoding="utf-8", errors="ignore")
-            assert f"127.0.0.1:{cdn_port}" not in netlog_text, (
-                f"NetLog recorded a request to model CDN 127.0.0.1:{cdn_port} before bar opened"
-            )
-            for host in GOOGLE_TRANSLATE_HOSTS:
-                assert host not in netlog_text, f"NetLog recorded request to {host}"
+            # The header repeats the command line, and with it the model address.
+            # Only the events are network activity.
+            events = json.loads(netlog_path.read_text(encoding="utf-8"))["events"]
+            page_address = pages.url("/fr/rich")
+            assert any(page_address in json.dumps(event) for event in events), "NetLog missed the page itself"
+            for address in (f"127.0.0.1:{cdn_port}", *GOOGLE_TRANSLATE_HOSTS):
+                hits = [event for event in events if address in json.dumps(event)]
+                assert not hits, f"Request to {address} before the bar opened: {hits[:3]}"
         finally:
             shutil.rmtree(netlog_dir, ignore_errors=True)
 
@@ -1349,7 +1410,7 @@ class TranslateFlows:
                 browser, fr_tab, lambda s: s["bar_open"] and s["can_translate"], what="bar open with plan"
             )
             wait_until(
-                lambda: self._has_translate_bar(browser, window),
+                lambda: self._has_translate_bar(browser),
                 timeout=10.0,
                 what="translate bar overlay mounted on French tab",
             )
@@ -1367,7 +1428,7 @@ class TranslateFlows:
 
             browser.call("tab.activate", window=window, tab=other_tab)
             wait_until(
-                lambda: not self._has_translate_bar(browser, window),
+                lambda: not self._has_translate_bar(browser),
                 timeout=10.0,
                 what="translate bar view removed while French tab is hidden",
             )
@@ -1386,10 +1447,11 @@ class TranslateFlows:
             # Switching back restores the translate bar overlay with its live state.
             browser.call("tab.activate", window=window, tab=fr_tab)
             wait_until(
-                lambda: self._has_translate_bar(browser, window),
+                lambda: self._has_translate_bar(browser),
                 timeout=10.0,
                 what="translate bar restored when returning to French tab",
             )
+            assert "library" in self._translated_headline(browser, fr_tab)
 
 
 def main() -> int:
