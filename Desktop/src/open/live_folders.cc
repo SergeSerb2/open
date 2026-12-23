@@ -54,6 +54,7 @@
 #include "net/base/url_util.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "net/url_request/redirect_info.h"
 #include "open/sidebar_store.h"
 #include "open/tab_actions.h"
 #include "open/tab_data.h"
@@ -66,6 +67,7 @@
 #include "third_party/re2/src/re2/re2.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
+#include "url/origin.h"
 
 namespace open_desktop::live_folders {
 
@@ -994,12 +996,32 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     auto loader_factory = partition->GetURLLoaderFactoryForBrowserProcess();
     entry->loader = network::SimpleURLLoader::Create(
         std::move(request), kLiveFolderTrafficAnnotation);
+    if (IsGitHubType(entry->type)) {
+      entry->loader->SetOnRedirectCallback(
+          base::BindRepeating(&LiveFoldersService::OnGitHubRedirect,
+                              weak_.GetWeakPtr(), folder_id, generation));
+    }
     NotifyWindow(folder_id);
     entry->loader->DownloadToString(
         loader_factory.get(),
         base::BindOnce(&LiveFoldersService::OnFetchComplete,
                        weak_.GetWeakPtr(), folder_id, generation),
         kMaxResponseBytes);
+  }
+
+  // GitHub sends a person without a session to another host, for example to the
+  // sign-in of a company. The loader ends here, before it follows.
+  void OnGitHubRedirect(const std::string& folder_id,
+                        uint64_t generation,
+                        const GURL& from,
+                        const net::RedirectInfo& info,
+                        const network::mojom::URLResponseHead&,
+                        std::vector<std::string>*) {
+    auto it = entries_.find(folder_id);
+    if (it != entries_.end() && it->second->fetch_generation == generation &&
+        !url::Origin::Create(from).IsSameOriginWith(info.new_url)) {
+      FailFetch(folder_id, "github-no-auth");
+    }
   }
 
   void StartIconFetch(const std::string& folder_id,
