@@ -1,0 +1,5 @@
+{
+  "extends": "../webui/tsconfig.json",
+  "compilerOptions": {"lib": ["ES2023", "DOM", "DOM.Iterable"], "rootDirs": ["."], "types": []},
+  "files": ["src/film.ts", "timeline.ts"]
+}

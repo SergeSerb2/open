@@ -40,11 +40,11 @@ export interface Key {bar: number, at: Vec, look: Vec, tall: number, up?: Vec, s
 // Inside the balloon: y goes from its mouth to its crown.
 export const inside: {wide: Key[], tall: Key[]} = {
   wide: [
-    {bar: 0, at: [.86, -.98, 1.90], look: [-.05, -.02, 2.02], tall: .30, still: true},
+    {bar: 0, at: [.80, -.98, 1.90], look: [.0, -.06, 2.02], tall: .20, still: true},
     {bar: 1, at: [1.02, -1.02, 1.80], look: [-.10, .45, 2.06], tall: .40},
-    {bar: 1.6, at: [1.2, -.7, 1.5], look: [-.5, 2.2, 2.3], tall: .52},
-    {bar: 2.2, at: [.9, .9, 1.05], look: [-.9, 6, 3.4], tall: .60},
-    {bar: 3, at: [.5, 2.4, 1.1], look: [-1.2, 11, 5.2], tall: .66},
+    {bar: 1.6, at: [.9, -1.5, 1.75], look: [-.3, 2.6, 2.5], tall: .56},
+    {bar: 2.2, at: [.55, -1.3, 1.7], look: [-.5, 6, 3.2], tall: .66},
+    {bar: 3, at: [.4, 1.2, 1.5], look: [-1.0, 11, 4.9], tall: .68},
     {bar: 4, at: [.2, 3.4, 1.9], look: [-1.0, 16, 6.6], tall: .70},
     {bar: 5.2, at: [.1, 4.2, 2.2], look: [-.5, 18, 6.3], tall: .68},
     {bar: 6, at: [0, 7.4, 3.2], look: [0, 20, 3.4], tall: .62, up: [.55, 0, .83]},
@@ -61,12 +61,12 @@ export const outside: {wide: Key[], tall: Key[]} = {
     {bar: 7, at: [0, 1.2, 28.2], look: [0, 1.2, 40], tall: .78, up: [0, 1, 0]},
     {bar: 7.3, at: [-1, 7, 34.5], look: [2.2, 0, 40], tall: .70, up: [0, .72, .7]},
     {bar: 7.7, at: [-9, 20, 36], look: [4, -4, 31], tall: .60},
-    {bar: 8.15, at: [-10, 27, 27], look: [4.5, 0, 19.5], tall: .56},
-    {bar: 8.62, at: [21, 13, 13], look: [1, 1, 12], tall: .62},
-    {bar: 9, at: [3.4, -11, -1.6], look: [.1, 0, 2.7], tall: .60},
-    {bar: 9.45, at: [1.2, -11.8, -.8], look: [-.2, 0, .6], tall: .56},
-    {bar: 10.1, at: [-4.6, -16.6, -.5], look: [-4.3, 0, .8], tall: .52},
-    {bar: 10.9, at: [-6.4, -17.6, .9], look: [-4.7, 0, .9], tall: .50},
+    {bar: 8.1, at: [-10, 27, 27], look: [4.5, 0, 19.5], tall: .56},
+    {bar: 8.5, at: [20, 10, 11], look: [1, 1, 9], tall: .62},
+    {bar: 8.8, at: [7.5, -10, -1.2], look: [.2, 0, 2.4], tall: .60},
+    {bar: 9.1, at: [2.2, -11.4, -.9], look: [-.1, 0, .9], tall: .57},
+    {bar: 9.8, at: [-4.9, -16.9, -.5], look: [-4.6, 0, .8], tall: .53},
+    {bar: 10.9, at: [-6.7, -17.8, .9], look: [-5.0, 0, .9], tall: .51},
     {bar: 11.4, at: [-9.8, -7.4, 2.3], look: [-5.7, 0, 1.75], tall: .42},
     {bar: 12.6, at: [-10.0, -7.6, -.9], look: [-5.9, 0, -.55], tall: .43},
     {bar: 13.4, at: [-5.6, -14.4, -.2], look: [-3.7, 0, 0], tall: .45},
@@ -104,7 +104,7 @@ export const tracks = {
   // Inside.
   front: [[0, -4], [1.4, -3.4], [2.2, 3, 'line'], [4, 27, 'line'], [5, 60]],
   dawn: [[2.1, 0], [4.2, .92], [5.6, 1]],
-  gloom: [[0, .12], [1.4, .30], [2.2, .55], [3.2, 1]],      // how much of the sky comes in
+  gloom: [[0, .12], [1.2, .34], [2.2, .62], [3.2, 1]],      // how much of the sky comes in
   fan: [[.9, .2], [1.8, 1], [4, .45], [5.6, 0]],
   upright: [[4.9, 0], [6.1, 1]],
   creased: [[4.9, 1], [6.1, .6]],
@@ -120,8 +120,8 @@ export const tracks = {
   night: [[21.9, 0], [23.4, 1], [26.6, 1], [27.7, 0]],
   blind: [[7, 2.1], [7.7, 1]],
   lean: [[7, .02], [9, .06], [10.4, .17], [19.0, .16], [19.3, .05], [19.9, .17], [28, .16], [28.9, .05]],
-  rolled: [[9, 1], [9.42, 0, 'in']],
-  wind: [[7, .4], [9, .5], [9.42, 2.4], [10.6, .85], [13, .6], [15.9, .6], [16.02, 1.3], [16.6, .55], [19, .6], [19.25, 1.6], [20, .55], [26, .5], [28.2, .2]],
+  rolled: [[8.68, 1], [9, 0, 'in']],
+  wind: [[7, .4], [8.68, .5], [9, 2.4], [10.3, .85], [13, .6], [15.9, .6], [16.02, 1.3], [16.6, .55], [19, .6], [19.25, 1.6], [20, .55], [26, .5], [28.2, .2]],
   calm: [[9, 0], [10.6, 0], [11.2, .08], [27.6, .1], [28.8, .999]],
   rise: [[7, 0], [19.05, 0], [19.35, 1.5, 'out'], [20.2, 0]],   // metres that the whole balloon jumps up
   ballast: [[19, 0], [20.4, 1, 'line']],
@@ -139,8 +139,8 @@ export const tracks = {
 // Each fire of the burner: when, how long, how strong. The first ones are the
 // first beats of the film.
 export const burns: Array<[bar: number, bars: number, power: number]> = [
-  [.5, .12, .16], [1, .55, 1], [2, .5, 1], [3, .55, .9], [5, .9, .9], [6, .9, 1],
-  [9.5, .35, .7], [11, .2, .5], [13, .2, .4], [15, .2, .45], [17, .2, .4], [19.12, .5, 1], [21, .2, .4], [22, .6, .9],
+  [.5, .12, .16], [1, .75, 1], [2, .75, .8], [3, .7, .9], [5, .9, .9], [6, .9, 1],
+  [9, .5, .9], [11, .2, .5], [13, .2, .4], [15, .2, .45], [17, .2, .4], [19.12, .5, 1], [21, .2, .4], [22, .6, .9],
   [24, .25, .5], [26.0, .45, 1], [27.5, .5, .8],
 ];
 
@@ -176,7 +176,7 @@ export interface Place {x: number, y: number, size: number, center?: boolean}
 export interface Title {from: number, to: number, lines: string[], small?: string[], ink: 'dark'|'light', wide: Place, tall: Place}
 export const titles: Title[] = [
   {from: 5.0, to: 5.95, lines: ['Every stripe', 'is a Space.'], ink: 'light', wide: {x: .05, y: .80, size: .092}, tall: {x: .07, y: .82, size: .05}},
-  {from: 9.55, to: 11.0, lines: ['Open.'], small: ['A new browser.'], ink: 'dark', wide: {x: .055, y: .50, size: .21}, tall: {x: .07, y: .74, size: .10}},
+  {from: 9.42, to: 11.0, lines: ['Open.'], small: ['A new browser.'], ink: 'dark', wide: {x: .05, y: .50, size: .205}, tall: {x: .07, y: .74, size: .10}},
   {from: 11.5, to: 12.9, lines: ['Tie down', 'what matters.'], small: ['Pins and folders.'], ink: 'dark', wide: {x: .045, y: .44, size: .084}, tall: {x: .07, y: .76, size: .05}},
   {from: 13.3, to: 14.85, lines: ['One bar', 'for all of it.'], small: ['Tabs, Spaces, search, commands.'], ink: 'dark', wide: {x: .04, y: .44, size: .074}, tall: {x: .07, y: .76, size: .05}},
   {from: 16.05, to: 17.0, lines: ['Fly side', 'by side.'], small: ['Split View.'], ink: 'dark', wide: {x: .60, y: .44, size: .086}, tall: {x: .07, y: .76, size: .05}},

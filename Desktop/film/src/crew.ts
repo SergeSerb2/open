@@ -17,7 +17,7 @@ const near: Balloon[] = [
   {at: [47, 52, -36], turn: .7, lean: .17, colors: CREW[0]!, from: .05},
   {at: [-122, 112, -8], turn: 1.4, lean: .15, colors: CREW[1]!, from: .2},
   {at: [96, 124, 22], turn: 0, lean: .14, colors: CREW[2]!, from: .35},
-  {at: [-30, 230, -58], turn: 2, lean: .13, colors: CREW[3]!, from: .1},
+  {at: [190, 250, -52], turn: 2, lean: .13, colors: CREW[3]!, from: .1},
   {at: [110, 230, 26], turn: 2.2, lean: .18, colors: CREW[4]!, from: .5},
   {at: [-215, 250, 62], turn: 1.2, lean: .19, colors: CREW[5]!, from: .6},
   {at: [40, 300, -34], turn: .1, lean: .2, colors: CREW[6]!, from: .3},

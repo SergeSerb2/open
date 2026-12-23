@@ -93,19 +93,15 @@ export class Indoors {
 
   // The burner: a coil of pipe, a ring for the gas and the pipe that brings it.
   private metal(values: Uniforms, at: Vec, way: Vec, flame: number) {
-    const {device, device: {gl}} = this, from = new Float32Array(LINES * 4), to = new Float32Array(LINES * 4), side: Vec = [1, 0, 0], up = cross(side, way);
-    let count = 0;
-    const pipe = (a: Vec, b: Vec, thick: number) => {
-      from.set([...a, thick], count * 4);
-      to.set([...b, 0], count++ * 4);
-    };
+    const {device, device: {gl}} = this, side: Vec = [1, 0, 0], up = cross(side, way);
+    const pipes: Array<[Vec, Vec, number]> = [], pipe = (a: Vec, b: Vec, thick: number) => { pipes.push([a, b, thick]); };
     const round = (turn: number, radius: number, along: number) => add(at, add(scale(way, along), add(scale(side, Math.cos(turn) * radius), scale(up, Math.sin(turn) * radius))));
-    for (let i = 0; i < 44; i++) {
-      const a = i / 16 * 2 * Math.PI, b = (i + 1.12) / 16 * 2 * Math.PI;
-      pipe(round(a, .17 + .012 * Math.cos(i), -.03 - i * .0042), round(b, .17 + .012 * Math.cos(i + 1), -.03 - (i + 1.12) * .0042), .017);
+    const STEP = 2 * Math.PI / 48;
+    for (let i = 0; i < 136; i++) {
+      pipe(round(i * STEP, .17, -.03 - i * .0014), round((i + 1.08) * STEP, .17, -.03 - (i + 1.08) * .0014), .017);
     }
-    for (let i = 0; i < 12; i++) {
-      pipe(round(i / 12 * 2 * Math.PI, .075, -.02), round((i + 1.1) / 12 * 2 * Math.PI, .075, -.02), .020);
+    for (let i = 0; i < 48; i++) {
+      pipe(round(i * STEP, .075, -.02), round((i + 1.08) * STEP, .075, -.02), .020);
     }
     pipe(add(at, scale(way, -.05)), add(at, scale(way, -.9)), .030);
     pipe(round(-1.2, .17, -.2), round(-1.2, .20, -.9), .014);
@@ -113,8 +109,15 @@ export class Indoors {
     gl.depthMask(true);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const glow = add(scale([.9, .42, .12], .9 * flame), scale([.10, .26, .75], .16));
-    this.pipes.use({...values, uFrom: from, uTo: to, uThin: 0, uCord: [.80, .36, .14], uCalm: 0, uSunward: unit(add(way, scale(up, .7))), uDaylight: glow, uNight: 1, uExposure: 1.5});
-    device.draw(this.line, count);
+    for (let first = 0; first < pipes.length; first += LINES) {
+      const part = pipes.slice(first, first + LINES), from = new Float32Array(LINES * 4), to = new Float32Array(LINES * 4);
+      part.forEach(([a, b, thick], i) => {
+        from.set([...a, thick], i * 4);
+        to.set([...b, 0], i * 4);
+      });
+      this.pipes.use({...values, uFrom: from, uTo: to, uThin: 0, uCord: [.80, .36, .14], uCalm: 0, uSunward: unit(add(way, scale(up, .7))), uDaylight: glow, uNight: 1, uExposure: 1.5});
+      device.draw(this.line, part.length);
+    }
     gl.depthMask(false);
   }
 
