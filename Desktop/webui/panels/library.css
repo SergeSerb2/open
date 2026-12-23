@@ -831,6 +831,8 @@ body {
 
 .space-card-header {
   flex: none;
+  box-sizing: border-box;
+  min-height: 47px;  /* as tall as with buttons: a locked Space has none */
   display: flex;
   align-items: center;
   justify-content: space-between;
