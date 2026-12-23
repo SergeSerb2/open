@@ -10,7 +10,7 @@ import {Device, FULL} from '../../webui/lift/gl.js';
 import type {Program, Target, Uniforms} from '../../webui/lift/gl.js';
 import {mix, multiply, perspective, smooth, sub, view} from '../../webui/lift/math.js';
 import type {Eye} from '../../webui/lift/scene.js';
-import {BAR, FPS, OUT} from '../timeline.js';
+import {BAR, FPS, OUT, fast} from '../timeline.js';
 import {BRIGHT, FINISH, WORDS, WORDS_VERTEX} from './cloths.js';
 import {Indoors} from './indoors.js';
 import type {Moment} from './moment.js';
@@ -22,7 +22,7 @@ import {Words} from './words.js';
 export interface Quality {
   width: number;
   height: number;
-  blur: number;       // pictures for each frame while the shutter is open
+  blur: number;       // pictures for each frame while the shutter is open; 0: the timeline decides
   sheet: [number, number];
   far: [number, number];
   sky: number;        // the sky is this much smaller than the picture
@@ -164,8 +164,9 @@ class Film {
     device.into(this.sum);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    for (let i = 0; i < q.blur; i++) {
-      let m = this.now(frame + i / q.blur * SHUTTER);
+    const blur = q.blur || (fast.find(f => m0.bar >= f.from && m0.bar < f.to)?.pictures ?? 1);
+    for (let i = 0; i < blur; i++) {
+      let m = this.now(frame + i / blur * SHUTTER);
       if (m.outside !== m0.outside) {
         m = m0;
       }
@@ -181,7 +182,7 @@ class Film {
       device.into(this.sum);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
-      this.add.use({uPicture: screen.picture.texture, uPart: 1 / q.blur});
+      this.add.use({uPicture: screen.picture.texture, uPart: 1 / blur});
       device.fill();
       gl.disable(gl.BLEND);
     }

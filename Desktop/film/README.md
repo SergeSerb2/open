@@ -12,7 +12,7 @@ The film is code: frame N is always the same picture. Read [STORYBOARD.md](STORY
 
 ## Run it
 
-One time: `npm ci` in `Desktop/site` (the film has no packages of its own; it uses esbuild and sharp from there) and `ffmpeg`.
+One time: `npm ci` in `Desktop/site` (the film has no packages of its own; it uses esbuild and sharp from there) and `ffmpeg`. The music needs a Node that reads TypeScript (24 does).
 
 ```sh
 export CHROME=/path/to/chromium
@@ -22,7 +22,7 @@ node Desktop/film/tools/render.mjs .re/film/work/pictures .re/film/look --rough 
 ```
 
 `--rough` skips the past of the cloth. It is fast and good for a look at a camera, but the folds are not those of the film.
-`--blur N` keeps the shutter open for N pictures. The first draft uses 4 to 6 where the camera is fast (frames 381-540, 660-690, 905-1025, 1295-1400, 1560-1670, 1725-1800) and 1 everywhere else.
+`--blur N` keeps the shutter open for N pictures in each frame. Without it, `fast` in `timeline.ts` decides: 4 to 6 where the camera is fast, 1 everywhere else.
 The renderer waits while the machine is busy (load above 10).
 
 ## Real pictures of the app

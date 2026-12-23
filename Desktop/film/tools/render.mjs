@@ -1,6 +1,6 @@
 // Draws frames of the film with a real clock-free step for each frame.
 //   node tools/render.mjs <pictures> <out> [--size 960x540] [--frames 0-1919] [--every 1] [--list 1,2,3]
-//                         [--blur 1] [--rough] [--png] [--fine] [--threads 5]
+//                         [--blur 0] [--rough] [--png] [--fine] [--threads 5]
 // CHROME is the path of a Chromium. A frame that is already there is not drawn again.
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -13,7 +13,7 @@ import {build, shared} from './kit.mjs';
 
 const {values: o, positionals: [pictures, target]} = parseArgs({allowPositionals: true, options: {
   size: {type: 'string', default: '960x540'}, frames: {type: 'string', default: '0-1919'}, every: {type: 'string', default: '1'}, list: {type: 'string'},
-  blur: {type: 'string', default: '1'}, rough: {type: 'boolean'}, png: {type: 'boolean'}, fine: {type: 'boolean'}, threads: {type: 'string', default: '5'}, load: {type: 'string', default: '10'}}});
+  blur: {type: 'string', default: '0'}, rough: {type: 'boolean'}, png: {type: 'boolean'}, fine: {type: 'boolean'}, threads: {type: 'string', default: '5'}, load: {type: 'string', default: '10'}}});
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '../src'), out = resolve(target), page = mkdtempSync(join(tmpdir(), 'open-film-'));
 mkdirSync(out, {recursive: true});
 await build({entryPoints: ['film.ts', 'film.css'].map(f => join(HERE, f)), bundle: true, format: 'iife', outdir: page, logLevel: 'warning', loader: {'.woff2': 'file'}, plugins: [shared]});

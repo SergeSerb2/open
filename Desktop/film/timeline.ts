@@ -8,7 +8,7 @@ export const FPS = 24, BPM = 96;
 export const BAR = 240 / BPM;            // seconds
 export const BARS = 32;                  // 80 seconds
 export const OUT = 7;                    // the eye leaves the balloon through its top
-export const DROP = 9;                   // the sail falls open
+export const DROP = 9;                   // the sail lands open, on the beat
 
 // ---------------------------------------------------------------- the shots
 
@@ -92,6 +92,12 @@ export const outside: {wide: Key[], tall: Key[]} = {
   ],
   tall: [],
 };
+
+// Where the eye is fast, the shutter stays open for so many pictures.
+export const fast: Array<{from: number, to: number, pictures: number}> = [
+  {from: 6.35, to: 9.02, pictures: 6}, {from: 11, to: 11.5, pictures: 4}, {from: 15.08, to: 17.1, pictures: 4},
+  {from: 21.58, to: 23.35, pictures: 4}, {from: 26, to: 27.85, pictures: 5}, {from: 28.75, to: 30, pictures: 5},
+];
 
 // ---------------------------------------------------------------- the world
 
@@ -182,9 +188,9 @@ export const titles: Title[] = [
   {from: 13.3, to: 14.85, lines: ['One bar', 'for all of it.'], small: ['Tabs, Spaces, search, commands.'], ink: 'dark', wide: {x: .04, y: .44, size: .074}, tall: {x: .07, y: .76, size: .05}},
   {from: 16.05, to: 17.0, lines: ['Fly side', 'by side.'], small: ['Split View.'], ink: 'dark', wide: {x: .60, y: .46, size: .076}, tall: {x: .07, y: .76, size: .05}},
   {from: 17.5, to: 18.8, lines: ['Look before', 'you land.'], small: ['Peek.'], ink: 'dark', wide: {x: .04, y: .44, size: .074}, tall: {x: .07, y: .76, size: .05}},
-  {from: 19.4, to: 20.35, lines: ['Drop the ballast.'], small: ['Compact Mode: only the page.'], ink: 'dark', wide: {x: .05, y: .87, size: .080}, tall: {x: .07, y: .80, size: .05}},
+  {from: 19.3, to: 20.42, lines: ['Drop the ballast.'], small: ['Compact Mode: only the page.'], ink: 'dark', wide: {x: .05, y: .87, size: .080}, tall: {x: .07, y: .80, size: .05}},
   {from: 20.5, to: 21.8, lines: ['Read it in your language.'], small: ['Translated on your computer.'], ink: 'dark', wide: {x: .05, y: .87, size: .068}, tall: {x: .07, y: .80, size: .05}},
-  {from: 22.15, to: 23.0, lines: ['Bring', 'your crew.'], small: ['Extensions fly with you.'], ink: 'dark', wide: {x: .05, y: .75, size: .090}, tall: {x: .07, y: .20, size: .05}},
+  {from: 22.0, to: 23.0, lines: ['Bring', 'your crew.'], small: ['Extensions fly with you.'], ink: 'dark', wide: {x: .05, y: .75, size: .090}, tall: {x: .07, y: .20, size: .05}},
   {from: 23.8, to: 24.95, lines: ['Agents get', 'their own Space.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: {x: .07, y: .20, size: .05}},
   {from: 25.05, to: 26.75, lines: ['They ask before they', 'buy, send or delete.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: {x: .07, y: .20, size: .05}},
 ];
