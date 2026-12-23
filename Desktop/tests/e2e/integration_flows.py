@@ -26,8 +26,8 @@ from urllib.parse import urlparse
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import ProtocolError, choose_menu, flatten_tree_tabs, wait_until
-from scenarios.p0 import bootstrap_start
+from protocol import ProtocolError, choose_menu, wait_until
+from scenarios.p0 import bootstrap_start, flatten_tree_tabs
 from scenarios.p1 import panel_read
 
 
