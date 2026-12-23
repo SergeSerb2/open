@@ -23,6 +23,7 @@
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "open/live_folders.h"
 #include "open/tab_actions.h"
 #include "ui/base/idle/idle.h"
 
@@ -402,6 +403,8 @@ void SpaceLock::Complete(base::WeakPtr<Window> window,
       ActivateSpace(window.get(), *fallback);
   }
   Refresh();
+  if (result == SpaceAuthResult::kVerified && current && profile_)
+    live_folders::OnSpacesUnlocked(profile_.get());
 }
 
 }  // namespace open_desktop

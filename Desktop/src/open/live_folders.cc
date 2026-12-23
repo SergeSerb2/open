@@ -142,6 +142,8 @@ struct LiveFolderEntry {
   std::unique_ptr<network::SimpleURLLoader> icon_loader;
   uint64_t fetch_generation = 0;
   uint64_t icon_generation = 0;
+  // A fetch was due while the Space was locked.
+  bool fetch_on_unlock = false;
   base::OneShotTimer timer;
   std::vector<base::OnceCallback<void(bool)>> pending_callbacks;
 };
@@ -935,6 +937,16 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       RefreshFolder(id, base::DoNothing());
   }
 
+  void OnSpacesUnlocked() {
+    std::vector<std::string> ids;
+    for (const auto& [id, entry] : entries_) {
+      if (entry->fetch_on_unlock)
+        ids.push_back(id);
+    }
+    for (const auto& id : ids)
+      RefreshFolder(id, base::DoNothing());
+  }
+
  private:
   void OnGitHubPrefChanged() {
     if (!profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
@@ -981,6 +993,12 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       FailFetch(folder_id, "missing-space");
       return;
     }
+    if (spaces.Locked(space->id)) {
+      entry->fetch_on_unlock = true;
+      FinishFetch(folder_id, false);
+      return;
+    }
+    entry->fetch_on_unlock = false;
     if (IsGitHubType(entry->type) &&
         !profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
       FinishFetch(folder_id, false);
@@ -1223,6 +1241,12 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     const auto* space = spaces.Find(folder->space);
     if (!space) {
       FailFetch(folder_id, "missing-space");
+      return;
+    }
+    // The Space was locked while the answer was on its way.
+    if (spaces.Locked(space->id)) {
+      entry->fetch_on_unlock = true;
+      FinishFetch(folder_id, false);
       return;
     }
     if (folder->name.empty() && !feed_info.title.empty()) {
@@ -1580,6 +1604,10 @@ void OnFolderDeleted(Profile* profile, const std::string& folder_id) {
 
 void OnGitHubSignIn(Profile* profile, const std::string& container) {
   LiveFoldersService::From(profile).OnGitHubSignIn(container);
+}
+
+void OnSpacesUnlocked(Profile* profile) {
+  LiveFoldersService::From(profile).OnSpacesUnlocked();
 }
 
 void Initialize(Profile* profile) {
