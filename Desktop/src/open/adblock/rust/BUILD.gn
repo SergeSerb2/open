@@ -1,0 +1,30 @@
+# Copyright 2026 The Open Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/rust/rust_static_library.gni")
+
+# CXX bridge over the vendored Brave adblock crate (MPL-2.0).
+rust_static_library("open_adblock_rust") {
+  # CXX generated code; the shim itself has no unsafe blocks.
+  allow_unsafe = true
+  crate_root = "src/lib.rs"
+  sources = [ "src/lib.rs" ]
+  cxx_bindings = [ "src/lib.rs" ]
+  cxx_deps = [ ":domain_resolver" ]
+  deps = [
+    "//third_party/rust/adblock/v0_8:lib",
+  ]
+  visibility = [
+    "//open:*",
+    "//open/adblock:*",
+  ]
+}
+
+# This leaf has no dependency on the Rust shim, so the CXX callback does not
+# create a circular GN dependency.
+source_set("domain_resolver") {
+  sources = [ "domain_resolver.cc", "domain_resolver.h" ]
+  deps = [ "//net" ]
+  public_deps = [ "//build/rust:cxx_cppdeps" ]
+}

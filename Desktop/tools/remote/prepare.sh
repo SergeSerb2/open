@@ -58,7 +58,10 @@ if [[ ! -f climb/patch-paths ]]; then
   patch_paths climb/*/Desktop/patches/[0-9]*-p2-*.patch > climb/patch-paths.tmp
   mv climb/patch-paths.tmp climb/patch-paths
 fi
-patch_paths "$desktop"/patches/[0-9]*-p2-*.patch > "$desktop/../patch-paths"
+{
+  patch_paths "$desktop"/patches/[0-9]*-p2-*.patch
+  gzip -dc "$desktop/patches/adblock-rust.patch.gz" | patch_paths
+} | sort -u > "$desktop/../patch-paths"
 sort -u climb/patch-paths "$desktop/../patch-paths" > climb/patch-paths.tmp
 if grep -Ev "^[A-Za-z0-9_][A-Za-z0-9_./+-]*$" climb/patch-paths.tmp || grep -F ".." climb/patch-paths.tmp; then
   echo "invalid Chromium patch path" >&2
