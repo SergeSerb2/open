@@ -97,6 +97,11 @@ does not disqualify subsequent measurements with verified resized windows.
   differed by 0 and 98,304 respectively across successive snapshots.
   These probes under load are coverage checks only.
 
+Zen 1.27 opens a link that comes from outside in a small window of its own. The
+harness sets Zen's own setting for the main window, so that every browser does
+the same work, and records it with the other settings of the sample. It also
+switches off Zen's toolbar for developers, which only local addresses get.
+
 ## What a sample means
 
 | Metric | Measurement |

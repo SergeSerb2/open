@@ -2,6 +2,7 @@
 import configparser
 import json
 import socket
+import struct
 import time
 from urllib.request import ProxyHandler, build_opener
 
@@ -24,12 +25,14 @@ def configure(browser, profile, url, hidden, app):
             sock.bind(("127.0.0.1", 0))
             prefs = dict(ZEN_PREFS, **{"marionette.port": sock.getsockname()[1]})
         if browser == "zen":
-            # What Zen writes after its welcome. Without it each fresh profile
-            # opens the window that belongs to an update.
+            # What Zen writes after its welcome, so that no update notice shows.
             ini = configparser.ConfigParser()
             ini.read(app / "Contents/Resources/application.ini")
             prefs["zen.updates.last-build-id"] = ini["App"]["BuildID"]
             prefs["zen.updates.last-version"] = ini["App"]["Version"]
+            # Zen's toolbar for developers, which only local addresses get. The
+            # fixtures are local, the sites they stand for are not.
+            prefs["zen.browser-toolbar.enabled"] = False
         if browser == "floorp":
             del prefs["zen.welcome-screen.seen"]
             prefs["startup.homepage_welcome_url"] = ""
@@ -40,6 +43,13 @@ def configure(browser, profile, url, hidden, app):
             prefs["zen.view.compact.enable-at-startup"] = True
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
+        if browser == "zen":
+            # Zen shows a link from outside in a small window of its own. This is
+            # its setting for the main window: a stored block of mozLz4.
+            route = b'{"routes":[],"defaultRouteExternal":"most-recent-space"}'
+            (profile / "zen-space-routing.jsonlz4").write_bytes(
+                b"mozLz40\0" + struct.pack("<IBB", len(route), 0xF0, len(route) - 15) + route)
+            prefs["zen-space-routing.jsonlz4"] = json.loads(route)  # for the record
         args = ["--profile", str(profile), "--no-remote", "--new-instance", "--marionette",
                 "--width", str(SIZE[0]), "--height", str(SIZE[1]), url]
     else:
