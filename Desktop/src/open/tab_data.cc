@@ -88,6 +88,13 @@ std::string_view IntegrationServiceForUrl(const GURL& url) {
   return {};
 }
 
+// The sign-in page, and the steps after it such as /sessions/two-factor.
+bool IsGitHubSignIn(const GURL& url) {
+  return url.SchemeIs("https") && url.host() == "github.com" &&
+         (url.path().starts_with("/login") ||
+          url.path().starts_with("/session"));
+}
+
 bool IntegrationEligibleToOffer(Profile* profile, std::string_view service) {
   if (!profile || profile->IsOffTheRecord())
     return false;
@@ -1378,6 +1385,14 @@ class OpenTabData::Interaction
       pending_restore_ = false;
       if (!navigation->IsErrorPage()) {
         MaybeOfferIntegration(web_contents(), navigation->GetURL());
+        if (IsGitHubSignIn(navigation->GetPreviousPrimaryMainFrameURL()) &&
+            !IsGitHubSignIn(navigation->GetURL())) {
+          auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
+          auto* profile =
+              Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+          if (tab && !profile->IsOffTheRecord())
+            live_folders::OnGitHubSignIn(profile, From(tab).container());
+        }
       }
     }
     NotifyTabPeers();

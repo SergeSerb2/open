@@ -917,6 +917,24 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
   }
 
+  // A tab in `container` left GitHub's sign-in pages.
+  void OnGitHubSignIn(const std::string& container) {
+    std::vector<std::string> ids;
+    for (const auto& [id, entry] : entries_) {
+      if (!IsGitHubType(entry->type) || entry->last_error != "github-no-auth")
+        continue;
+      auto* window = FindWindowForFolder(profile_, id);
+      if (!window)
+        continue;
+      auto& spaces = WindowSpaces::From(window);
+      const auto* space = spaces.Find(spaces.FindFolder(id)->space);
+      if (space && space->container == container)
+        ids.push_back(id);
+    }
+    for (const auto& id : ids)
+      RefreshFolder(id, base::DoNothing());
+  }
+
  private:
   void OnGitHubPrefChanged() {
     if (!profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
@@ -1107,7 +1125,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     const int status = response->headers->response_code();
     const GURL final_url = entry->loader->GetFinalURL();
     if (IsGitHubType(entry->type)) {
-      if (status == 401 || status == 403 || status == 404 ||
+      if (status == 401 || status == 404 ||
           final_url.path().starts_with("/login") ||
           final_url.path().starts_with("/session")) {
         FailFetch(folder_id, "github-no-auth");
@@ -1558,6 +1576,10 @@ void RecordDismissal(Profile* profile, const std::string& composite_item_id) {
 
 void OnFolderDeleted(Profile* profile, const std::string& folder_id) {
   LiveFoldersService::From(profile).DeleteFolder(folder_id);
+}
+
+void OnGitHubSignIn(Profile* profile, const std::string& container) {
+  LiveFoldersService::From(profile).OnGitHubSignIn(container);
 }
 
 void Initialize(Profile* profile) {

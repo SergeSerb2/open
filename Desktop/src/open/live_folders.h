@@ -60,6 +60,8 @@ bool RetryErrorAction(BrowserWindowInterface* window,
 bool DeleteFolder(BrowserWindowInterface* window, const std::string& folder_id);
 void RecordDismissal(Profile* profile, const std::string& composite_item_id);
 void OnFolderDeleted(Profile* profile, const std::string& folder_id);
+// Refreshes the signed-out GitHub folders of a container.
+void OnGitHubSignIn(Profile* profile, const std::string& container);
 
 }  // namespace open_desktop::live_folders
 
