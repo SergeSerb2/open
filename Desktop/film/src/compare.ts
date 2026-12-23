@@ -10,8 +10,8 @@ import {COMPARE} from '../timeline.js';
 interface Fact {id: string, line: string, unit: string, show: boolean, values: Record<string, number|null>}
 export const PLACEHOLDER: boolean = data.placeholder, NOTE = data.note, NAMES: string[] = data.browsers;
 export const facts = (data.facts as Fact[]).filter(f => f.show);
-if (facts.length > 3 || NAMES[0] !== 'Open' || NAMES.length > 6) {
-  throw new Error('compare.json: at most 3 facts and 6 names, and Open comes first.');
+if (facts.length > 3 || NAMES[0] !== 'Open' || NAMES.length > 5) {
+  throw new Error('compare.json: at most 3 facts and 5 names, and Open comes first.');
 }
 for (const f of facts) {
   const known = NAMES.filter(n => f.values[n] != null);
@@ -33,7 +33,7 @@ export const factAt = (plus: number) => clamp(Math.floor(plus / slot), 0, facts.
 export const slotOf = (k: number): [number, number] => [k * slot, (k + 1) * slot];
 
 // How far below our balloon this one hangs, in metres.
-const DEEPEST = 15;
+const DEEPEST = 13;
 const drop = (f: Fact, i: number) => {
   const all = NAMES.map((_, k) => value(f, k)).filter(v => v !== null), v = value(f, i);
   return v === null ? 90 : DEEPEST * (v - value(f, 0)!) / Math.max(...all);
@@ -44,4 +44,6 @@ export function hang(i: number, plus: number): number {
 }
 // The balloons stand in a row next to ours in the wide film, and in two columns
 // in the tall one.
-export const standing = (i: number, tall: boolean): Vec => tall ? [i % 2 ? 11 : -11, 8, -24 - 26 * Math.floor((i - 1) / 2)] : [25 * i, 5, 4];
+const STEP = clamp(66 / (NAMES.length - 1), 17.5, 30);
+export const SAILS = Math.min(18, STEP - 1);   // how wide the small sails are
+export const standing = (i: number, tall: boolean): Vec => tall ? [i % 2 ? 11 : -11, 8, -24 - 26 * Math.floor((i - 1) / 2)] : [STEP * i, 5, 4];

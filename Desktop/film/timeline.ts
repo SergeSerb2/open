@@ -97,8 +97,8 @@ export const outside: {wide: Key[], tall: Key[]} = {
     {bar: 21.6, at: [.4, -12.6, -1.9], look: [0, 0, -1.1], tall: .45, still: true},
     {bar: 22.45, at: [-13, -58, 10], look: [2, 0, 6], tall: .50},
     // Compare: past the row of balloons.
-    {bar: 23, plus: .35, at: [20, -72, 4], look: [31, 0, 2.5], tall: .46},
-    {bar: 23, plus: 1.6, at: [31, -69, 2], look: [35, 0, 1.5], tall: .46},
+    {bar: 23, plus: .35, at: [27, -75, 1.5], look: [31, 0, 1.2], tall: .375},
+    {bar: 23, plus: 1.7, at: [33, -73, .5], look: [32, 0, .4], tall: .375},
     // Night.
     {bar: 23.35, at: [2, -44, 1], look: [9, 0, 1], tall: .48},
     {bar: 24.25, at: [9.6, -18, -4.8], look: [14.4, 0, -4.0], tall: .48},
@@ -143,7 +143,7 @@ export const tracks = {
   // The sun: its height, the way round (0 is right, 90 is behind the sail), and
   // the color of the day: early, noon, gold, night.
   high: [[7, .10], [9, .22], [10.8, .26], [11.5, .22], [12.6, .17], [13.5, .62], [16, .95], [18, .80], [19.2, .55], [20.3, .20], [21.6, .15], [22.8, .08], [23.1, .08], [24.2, .30], [26.9, .10], [27.8, .30], [28.8, .42]],
-  round: [[10.8, -37], [11.5, 44], [12.6, 50], [13.5, -58], [18.5, -75], [19.3, -120], [20.4, -243], [21.65, -298], [23.6, -298], [26.4, -397]],
+  round: [[10.8, -37], [11.5, 44], [12.6, 50], [13.5, -58], [18.5, -75], [19.3, -120], [20.4, -243], [21.65, -298], [22.9, -320], [23.6, -322], [26.4, -397]],
   noon: [[12.8, 0], [13.6, 1], [17.6, 1], [19.7, .35], [20.3, 0]],
   gold: [[18.2, 0], [20.2, 1], [23, 1], [23.9, 0]],
   through: [[10.9, 0], [11.5, 1.5], [12.7, 1.5], [13.1, 0], [19.8, 0], [20.4, 1.2], [22.2, 1.2], [22.9, 0]],
@@ -212,7 +212,7 @@ export const titles: Title[] = [
   {from: 5.0, to: 5.95, lines: ['Every stripe', 'is a Space.'], ink: 'light', wide: {x: .05, y: .80, size: .092}, tall: {x: .07, y: .82, size: .05}},
   {from: 9.40, to: 11.07, lines: ['Open.'], small: ['A new browser.'], ink: 'dark', wide: {x: .05, y: .50, size: .205}, tall: {x: .07, y: .74, size: .10}},
   {from: 11.15, to: 12.85, lines: ['Tie down', 'what matters.'], small: ['Pins and folders.'], ink: 'dark', wide: {x: .04, y: .44, size: .072}, tall: {x: .07, y: .76, size: .05}},
-  {from: 13.25, to: 14.92, lines: ['One bar', 'for all of it.'], small: ['Tabs, Spaces, search, commands.'], ink: 'dark', wide: {x: .645, y: .44, size: .068}, tall: {x: .07, y: .76, size: .05}},
+  {from: 13.25, to: 14.92, lines: ['One bar', 'for all of it.'], small: ['Tabs, Spaces, search, commands.'], ink: 'dark', wide: {x: .615, y: .44, size: .068}, tall: {x: .07, y: .76, size: .05}},
   {from: 15.25, to: 16.92, lines: ['Fly side', 'by side.'], small: ['Split View.'], ink: 'light', wide: {x: .05, y: .20, size: .086}, tall: {x: .07, y: .76, size: .05}},
   {from: 17.05, to: 18.72, lines: ['Look before', 'you land.'], small: ['Peek.'], ink: 'dark', wide: {x: .05, y: .82, size: .066}, tall: {x: .07, y: .76, size: .05}},
   {from: 19.2, to: 20.35, lines: ['Drop the ballast.'], ink: 'dark', wide: {x: .05, y: .90, size: .080}, tall: {x: .07, y: .80, size: .05}},

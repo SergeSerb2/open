@@ -5,14 +5,14 @@ import {Cloth, surface} from '../../webui/lift/cloth.js';
 import {FLEET, FLEET_COLUMNS, FLEET_ROWS, leaning, ropes} from '../../webui/lift/fleet.js';
 import {FULL} from '../../webui/lift/gl.js';
 import type {Device, Grid, Program, Target, Uniforms} from '../../webui/lift/gl.js';
-import {add, blend, cross, mix, scale, smooth, sub, unit} from '../../webui/lift/math.js';
+import {add, blend, clamp, cross, mix, scale, smooth, sub, unit} from '../../webui/lift/math.js';
 import type {Vec} from '../../webui/lift/math.js';
 import {EYELETS, HEM, HULL, HULL_VERTEX, LINES, RING, SAIL_COLUMNS, SAIL_ROWS, WIDE, sail} from '../../webui/lift/outside.js';
 import type {Eye} from '../../webui/lift/scene.js';
 import {CLOUD_HEIGHT, CLOUD_LIGHT} from '../../webui/lift/sky.js';
 import {BRASS, CORD, LINE as LINE_COLOR} from '../../webui/lift/tokens.js';
 import * as own from './cloths.js';
-import {NAMES, factAt, facts, has, slotOf} from './compare.js';
+import {NAMES, SAILS, factAt, facts, has, slotOf, standing} from './compare.js';
 import {CARRIER, HELPER, HUES, RIVALS, crew, poses} from './crew.js';
 import {FLAME, FLAME_VERTEX} from './flame.js';
 import type {Moment} from './moment.js';
@@ -154,7 +154,9 @@ export class Outdoors {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       p.words.use({uWords: words});
+      gl.depthMask(false);
       device.fill();
+      gl.depthMask(true);
     }
     gl.depthFunc(gl.LESS);
 
@@ -232,15 +234,18 @@ export class Outdoors {
     }
     if (m.compare && m.plus > -.7 && bar < 23.6) {
       // Each one carries a sail with its name and its number. It turns over when the next fact comes.
-      const plus = Math.max(0, m.plus), k = factAt(plus), [from, to] = slotOf(k), FLIP = .10, all = poses(m), tall = m.tallCut;
-      const turn = k + 1 < facts.length && plus > to - FLIP ? Math.PI / 2 * ((plus - to + FLIP) / FLIP) ** 2 : k && plus < from + FLIP ? -Math.PI / 2 * (1 - (plus - from) / FLIP) ** 2 : 0;
+      const plus = Math.max(0, m.plus), now = factAt(plus), all = poses(m), tall = m.tallCut;
+      const over = clamp(Math.round(plus / slotOf(0)[1]), 0, facts.length - 1), start = slotOf(over)[0], FLIP = .11;
       NAMES.forEach((_, i) => {
+        // It goes round once. The next fact is on its other side.
+        const x = i ? standing(i, tall)[0] : 0, y = i ? standing(i, tall)[1] : 0, late = .02 * i, round = over ? Math.PI * smooth(start - FLIP + late, start + FLIP + late, plus) : Math.PI;
+        const front = Math.sin(-round) * (m.eye.at[0] - x) - Math.cos(round) * (m.eye.at[1] - y) > 0, k = over ? over - (front ? 1 : 0) : now, turn = front ? -round : Math.PI - round;
         if (!facts[k] || !has(facts[k]!, i)) {
           return;
         }
-        const span: [number, number] = tall ? [15, 7.5] : i ? [16, 8] : [13, 6.5], picture = get(`tag-${k}-${i}`);
+        const span: [number, number] = tall ? [15, 7.5] : i ? [SAILS, SAILS / 2] : [17, 8.5], picture = get(`tag-${k}-${i}`);
         if (i === 0) {
-          const there = smooth(-.35, -.05, m.plus) * (1 - smooth(23.02, 23.3, bar)), z = -TALL / 2 - .7 - span[1] / 2 - 9 * (1 - there);
+          const there = smooth(-.10, .10, m.plus) * (1 - smooth(23.02, 23.3, bar)), z = -TALL / 2 - .7 - span[1] / 2 - 9 * (1 - there);
           there > 0 && out.push({picture, at: [0, -.1, z], span, turn, wave: .05, there: smooth(0, .4, there), glow: 1, ropes: [[-WIDE * .47, 0, -TALL * .49], [WIDE * .47, 0, -TALL * .49]]});
         } else {
           const by = all[RIVALS + i - 1]!, bottom = add(by.at, leaning([0, 0, -5.1], by.lean));

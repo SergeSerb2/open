@@ -8,8 +8,8 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {build, shared} from './kit.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url)), out = join(mkdtempSync(join(tmpdir(), 'open-motion-')), 'way.mjs');
-await build({stdin: {contents: `export {moment} from './src/moment.js'; export * from './timeline.js';`, resolveDir: join(HERE, '..')}, bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'warning', plugins: [shared]});
-const {moment, FPS, cuts} = await import(pathToFileURL(out));
+await build({stdin: {contents: `export {moment} from './src/moment.js'; export {crew, poses} from './src/crew.js'; export * from './timeline.js';`, resolveDir: join(HERE, '..')}, bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'warning', plugins: [shared]});
+const {moment, poses, crew, FPS, cuts} = await import(pathToFileURL(out));
 const [name = 'film', range] = process.argv.slice(2).filter(a => !a.startsWith('--')), cut = cuts[name], N = cut.bars * 60, [first, last] = (range ?? `0-${N - 1}`).split('-').map(Number);
 const sub = (a, b) => a.map((v, i) => v - b[i]), long = a => Math.hypot(...a), unit = a => a.map(v => v / long(a));
 const eyes = Array.from({length: N}, (_, f) => {
@@ -40,3 +40,23 @@ console.log(jumps.length ? `jumps:\n${jumps.join('\n')}` : 'no jump');
 if (process.argv.includes('--each')) {
   for (let f = first; f <= last; f++) console.log(f, eyes[f].bar.toFixed(2), 'speed', long(steps[f].v).toFixed(1), 'm/s, change', a[f].toFixed(0), 'm/s2, turn', (long(steps[f].turn) * 100).toFixed(2), '% of the picture, change', t[f].toFixed(2));
 }
+
+// A balloon that comes or goes must do it where nobody sees it.
+const wide = cut.shape === 'wide' ? 16 / 9 : 9 / 16, all = Array.from({length: N}, (_, f) => poses(moment(f / FPS, cut)));
+const seen = (f, at) => {
+  const e = moment(f / FPS, cut), w = unit(sub(e.eye.look, e.eye.at)), d = sub(at, e.eye.at), dot = (p, q) => p.reduce((s, v, i) => s + v * q[i], 0), cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+  const r = unit(cross(w, e.eye.up)), u = cross(r, w), z = dot(d, w), room = 10 * Math.hypot(1, e.eye.tall * wide);
+  return e.outside && z > 0 && e.white < .97 && at[2] + 8 + e.rise > -42 && Math.abs(dot(d, r)) < z * e.eye.tall * wide + room && Math.abs(dot(d, u)) < z * e.eye.tall + room;
+};
+let pops = 0;
+for (let f = first + 1; f <= last; f++) {
+  crew.forEach((b, i) => {
+    const [p, q] = [all[f - 1][i].at, all[f][i].at], was = p[2] > -100, is = q[2] > -100;
+    const jump = Math.hypot(...sub(p, q)), away = Math.hypot(...sub(q, eyes[f].at));
+    if (jump > 8 && jump > .10 * away * eyes[f].tall && ((was && seen(f - 1, p)) || (is && seen(f, q)))) {
+      pops++;
+      console.log(`balloon ${i} (${b.colors[0]}) ${is ? 'appears' : 'goes'} in the picture at ${f}, bar ${(f / 60).toFixed(2)}`);
+    }
+  });
+}
+console.log(pops ? `${pops} balloons appear or go in the picture` : 'no balloon appears or goes in the picture');

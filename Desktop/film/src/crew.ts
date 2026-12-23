@@ -7,7 +7,7 @@ import {NAMES, hang, standing} from './compare.js';
 import type {Moment} from './moment.js';
 import {CREW} from './moment.js';
 
-export interface Balloon {at: Vec, turn: number, lean: number, colors: [string, string, string], from: number, mid?: number, by?: Vec, long?: number}
+export interface Balloon {at: Vec, turn: number, lean: number, colors: [string, string, string], from: number, mid?: number, by?: Vec, long?: number|[number, number]}
 
 // The mark of Open, the helper, and the one that brings the second page.
 export const MARK: Balloon = {at: [-33, 40, 6.4], turn: .3, lean: .2, colors: [FLAME, '#fff3dc', FLAME], from: 0};
@@ -27,15 +27,15 @@ const near: Balloon[] = [
   {at: [40, 300, -34], turn: .1, lean: .2, colors: CREW[6]!, from: .3, mid: 14, by: [10, 0, 1]},
 ];
 // These pass near the eye, each one time.
-const passing: Balloon[] = [
-  {at: [-15, 13, -11], turn: .9, lean: .2, colors: CREW[9]!, from: 0, mid: 13.15, by: [15, 2, 26]},
-  {at: [27, 34, 17], turn: 2.8, lean: .12, colors: CREW[8]!, from: 0, mid: 13.6, by: [-12, 4, 9]},
-  {at: [-17, 24, -13], turn: 2.1, lean: .16, colors: CREW[10]!, from: 0, mid: 16.2, by: [-14, 3, 14]},
-  {at: [34, 48, -3], turn: .4, lean: .15, colors: CREW[5]!, from: 0, mid: 19.2, by: [9, 4, -2]},
-  {at: [20, -31, 3], turn: 1.1, lean: .18, colors: CREW[7]!, from: 0, mid: 22.35, by: [26, 18, 9]},
-  {at: [-37, -14, 13], turn: 2.4, lean: .14, colors: CREW[3]!, from: 0, mid: 22.5, by: [-22, 12, 7]},
-  {at: [44, 40, -26], turn: 1.9, lean: .16, colors: CREW[4]!, from: 0, mid: 24.2, by: [20, 5, 5]},
-  {at: [-31, 16, 3], turn: .2, lean: .2, colors: CREW[2]!, from: 0, mid: 27.6, by: [-5, 4, 11], long: 1.3},
+export const passing: Balloon[] = [
+  {at: [-15, 13, -11], turn: .9, lean: .2, colors: CREW[9]!, from: 0, mid: 13.15, by: [15, 2, 26], long: [1, 1.6]},
+  {at: [27, 34, 17], turn: 2.8, lean: .12, colors: CREW[8]!, from: 0, mid: 13.6, by: [-12, 4, 9], long: [2.4, 3.65]},
+  {at: [-17, 24, -13], turn: 2.1, lean: .16, colors: CREW[10]!, from: 0, mid: 16.2, by: [-14, 3, 14], long: [.2, 1.2]},
+  {at: [34, 48, -3], turn: .4, lean: .15, colors: CREW[5]!, from: 0, mid: 19.2, by: [9, 4, -14], long: [.46, 3.6]},
+  {at: [20, -31, 3], turn: 1.1, lean: .18, colors: CREW[7]!, from: 0, mid: 22.35, by: [62, 6, 12], long: 1},
+  {at: [-37, -14, 13], turn: 2.4, lean: .14, colors: CREW[3]!, from: 0, mid: 22.5, by: [-22, 12, 7], long: 1},
+  {at: [44, 40, -26], turn: 1.9, lean: .16, colors: CREW[4]!, from: 0, mid: 24.2, by: [16, 5, 23], long: [1.2, 2.6]},
+  {at: [-31, 16, 3], turn: .2, lean: .2, colors: CREW[2]!, from: 0, mid: 27.2, by: [-3, -6, 22], long: [1.6, 1.3]},
 ];
 // The others of the comparison: plain cloth without a dye.
 export const RIVALS = CARRIER + 1;
@@ -58,6 +58,13 @@ for (let i = 0; far.length < 33; i = (i + 1) % 33) {
     far.push(b);
   }
 }
+// The nearer ones of them go their own way, so that no two shots have the same sky.
+far.forEach((b, i) => {
+  if (b.at[1] < 260) {
+    b.by = [(i % 2 ? 1 : -1) * (11 - .03 * b.at[1]), 0, .8];
+    b.colors = CREW[[9, 1, 3, 5, 2, 7, 10][i % 7]!]!;
+  }
+});
 export const crew: Balloon[] = [MARK, HELPER, BRINGER, ...rivals, ...near, ...passing, ...far];
 export const HUES = crew.map(b => dyes(b.colors).slice(0, 3).flat());
 
@@ -90,10 +97,11 @@ export function poses(m: Moment): Pose[] {
         z -= hang(k, Math.max(0, m.plus));
       }
     } else if (passes) {
-      up = Math.abs(gone) < (b.long ?? 2.2) ? 1 : 0;
+      const [before, after] = [b.long ?? 2.2].flat() as [number, number?];
+      up = gone > -before && gone < (after ?? before) ? 1 : 0;
     }
     const float = Math.sin(m.time * .4 + i * 1.7);
-    return {at: [x, y, z - (1 - up) * (1 - up) * 90 - (up <= 0 ? 400 : 0) + .5 * float - m.rise], turn: b.turn + .06 * Math.sin(m.time * .3 + i), lean: b.lean + .025 * Math.sin(m.time * .5 + i),
+    return {at: [x, y, z - (1 - up) * (1 - up) * Math.max(90, z + 66) - (up <= 0 ? 400 : 0) + .5 * float - m.rise], turn: b.turn + .06 * Math.sin(m.time * .3 + i), lean: b.lean + .025 * Math.sin(m.time * .5 + i),
       own: b === HELPER ? m.ask : clamp(.12 + 1.1 * Math.max(0, Math.sin(m.time * .9 + i * 2.4)) ** 6)};
   });
 }

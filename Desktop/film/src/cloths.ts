@@ -84,6 +84,8 @@ flat in float vOwn;`],
   float above = vPlace.z + uRise - cover, grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
   if (above < 5. * grain) discard;`],
   ['uDaylight * behind * .12);', 'uDaylight * behind * .42);'],
+  // The haze in front of a balloon has the color of the sky, but not the disc of the sun.
+  ['+ vec3(5., 4.2, 3.) * smoothstep(.9992, .9996, s) * (1. - uNight)', ''],
   // Each balloon has its own burner.
   ['    float fire = .85 + 1.3 * pow(max(0., sin(uTime * .8 + own * 6.)), 3.);', '    float fire = .55 + 1.9 * vOwn + 0. * own;']);
 
