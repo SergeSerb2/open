@@ -1737,7 +1737,10 @@ class AgentFlows(Flows):
             self.space = self.tree()["active_space"]
 
             agent = self.agent(level="interact")
+            # Over plain http the person must keep the file first, and the agent learns that at once.
             agent.call("open", url=self.site.url("/dl"))
+            agent.fail("download_held", "click", ref=agent.ref("Get PDF"), how="save")
+            agent.call("open", url=self.site.url("/dl", host="127.0.0.1"))
             out = agent.call("click", ref=agent.ref("Get PDF"), how="save")
             assert "sample.pdf" in out, out
             time.sleep(1.5)
@@ -1746,13 +1749,13 @@ class AgentFlows(Flows):
                 "Agent download auto-opened despite agents::Controls()"
 
             # Positive control: the person's own download with the same pref auto-opens.
-            mine = self.person_opens("/dl", space=self.space)
+            mine = self.person_opens("/dl", host="127.0.0.1", space=self.space)
             browser.call("space.activate", window=self.window, space=self.space)
             browser.call("tab.activate", window=self.window, tab=mine)
             browser.call("input.click", window=self.window,
                          target={"surface": "page", "tab": mine, "selector": "a"})
             wait_until(
-                lambda: any(t["url"].startswith("file://") and "sample.pdf" in t["url"]
+                lambda: any(t["url"].startswith("file://") and "/downloads/sample" in t["url"]
                             for t in flatten_tree_tabs(self.tree())),
                 what="person's auto-opened PDF tab",
             )
