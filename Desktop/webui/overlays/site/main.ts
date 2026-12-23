@@ -17,6 +17,9 @@ interface State {
   editor_id: string;
   share_enabled: boolean;
   boost_enabled: boolean;
+  adblock_available: boolean;
+  adblock: boolean;
+  blocked_count: number;
   bookmarked: boolean;
   reader: boolean;
   internal: boolean;
@@ -123,8 +126,23 @@ function render(model: SiteModel) {
       boosts.append(wrap);
     }
   }
-  if (state.permissions.length) {
+  if (state.permissions.length || state.share_enabled) {
     const settings = section('Settings', button('more', 'Site settings', action('settings'), undefined, 'More'));
+    if (state.share_enabled) {
+      const title = 'Ads and trackers blocked on this site';
+      const toggle = button('adblock', title, action('adblock', model.domain));
+      toggle.setAttribute('role', 'switch');
+      toggle.setAttribute('aria-checked', String(state.adblock));
+      toggle.disabled = !state.adblock_available;
+      const label = node('span', 'name', title);
+      const detail = node('small', '', state.adblock_available ?
+          `${state.blocked_count} blocked on this page` : 'Off in Settings');
+      detail.id = 'adblock-count';
+      toggle.setAttribute('aria-describedby', detail.id);
+      label.append(detail);
+      toggle.append(label, node('span', 'switch'));
+      settings.append(toggle);
+    }
     const glyphs: Record<string, Icon> = {
       'geo': 'location', 'camera': 'camera', 'microphone': 'mic',
       'screen': 'reader', 'developer-mode': 'code',

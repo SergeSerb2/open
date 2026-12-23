@@ -9,6 +9,9 @@
 
 #include "open/site_control.h"
 
+#include "open/adblock/service.h"
+#include "open/adblock/tab_helper.h"
+
 #include <array>
 #include <cmath>
 #include <memory>
@@ -263,6 +266,10 @@ class SiteView : public SiteBase,
   METADATA_HEADER(SiteView, FloatingView)
  public:
   explicit SiteView(BrowserView* owner) : SiteBase(owner) {
+    if (Page()) {
+      count_ = adblock::TabHelper::GetOrCreate(Page())->ObserveCount(
+          base::BindRepeating(&SiteView::Update, weak_factory_.GetWeakPtr()));
+    }
     media_.Observe(MediaCaptureDevicesDispatcher::GetInstance()
                        ->GetMediaStreamCaptureIndicator()
                        .get());
@@ -470,6 +477,17 @@ class SiteView : public SiteBase,
       ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
       writer.WriteText(base::UTF8ToUTF16(id));
       ShowToast(owner(), "copy-boost", "Boost copied", "");
+      return;
+    }
+    if (action == "adblock") {
+      auto* service = adblock::Service::Get(profile);
+      if (!service || !service->IsEnabled() || !url.SchemeIsHTTPOrHTTPS() ||
+          id != Domain())
+        return Reject(action);
+      auto* contents = Page();
+      const bool enable = service->IsExcludedOnUi(id);
+      Dismiss();
+      service->SetSiteEnabled(contents, enable);
       return;
     }
     if (action == "permission") {
@@ -683,6 +701,7 @@ class SiteView : public SiteBase,
         base::NullCallback(), ISOLATED_WORLD_ID_OPEN_BOOST_PICKER);
   }
 
+  base::CallbackListSubscription count_;
   content::WeakDocumentPtr preview_;
   base::ScopedObservation<webrtc::MediaCaptureIndicator,
                           webrtc::MediaCaptureIndicator::Observer>
@@ -884,8 +903,14 @@ base::DictValue SiteControlController::GetState() const {
                                                : "block"));
   }
 
+  auto* blocker = adblock::Service::Get(profile);
+  auto* counts = adblock::TabHelper::FromWebContents(contents);
   auto* bookmarks = BookmarkModelFactory::GetForBrowserContext(profile);
   return base::DictValue()
+      .Set("adblock_available", http_or_https && blocker && blocker->IsEnabled())
+      .Set("adblock", blocker && blocker->IsEnabled() &&
+                          !blocker->IsExcludedOnUi(url.host()))
+      .Set("blocked_count", counts ? counts->total_count() : 0)
       .Set("open", IsOpen())
       .Set("sharing", std::move(sharing))
       .Set("bookmarked", bookmarks && bookmarks->IsBookmarked(url))

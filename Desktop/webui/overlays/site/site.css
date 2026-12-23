@@ -187,6 +187,44 @@ h2 button:hover {
   background: var(--open-hover-bg);
 }
 
+#adblock {
+  width: 100%;
+  gap: 8px;
+  padding: 6px 2px;
+  text-align: start;
+}
+
+#adblock .name {
+  flex: 1;
+  white-space: normal;
+}
+
+#adblock .switch {
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--open-text-quiet);
+}
+
+#adblock .switch::after {
+  content: '';
+  display: block;
+  margin: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--open-sail);
+}
+
+#adblock[aria-checked=true] .switch {
+  background: var(--open-sky);
+}
+
+#adblock[aria-checked=true] .switch::after {
+  transform: translateX(14px);
+  background: var(--open-on-sky);
+}
+
 .row {
   height: 42px;
 }
