@@ -126,9 +126,16 @@ class Zen:
         from marionette_driver.marionette import Marionette
         self.client = m = Marionette(host="127.0.0.1", port=port, socket_timeout=20)
         m.start_session(timeout=15)
-        if m.session["moz:processID"] != pid or m.get_url() != url or self.count() != 1:
-            raise RuntimeError("Unexpected instance, startup tabs or wall")
         self.front = m.current_window_handle
+        if m.session["moz:processID"] != pid or m.get_url() != url:
+            raise RuntimeError("Unexpected instance or wall")
+        # Zen keeps hidden empty tabs of its own, in every fresh profile.
+        self.own = set(m.window_handles) - {self.front}
+        for handle in self.own:
+            m.switch_to_window(handle, focus=False)
+            if m.get_url() != "about:blank" or len(self.own) > 2:
+                raise RuntimeError("Unexpected startup tabs")
+        m.switch_to_window(self.front, focus=False)
 
     def js(self, script):
         return self.client.execute_script(script, sandbox=None)
@@ -144,7 +151,7 @@ class Zen:
         m.switch_to_window(self.front)
 
     def count(self):
-        return len(self.client.window_handles)
+        return len(set(self.client.window_handles) - self.own)
 
     def close(self):
         # The high-level quit() requires a mozrunner-owned process.

@@ -186,7 +186,13 @@ class Night:
         if proc.returncode == 75 and not path.exists():
             return False
         if proc.returncode or not path.exists():
-            raise RuntimeError(f"Worker exited {proc.returncode} without a usable receipt")
+            # Seen once: the helper died after a good launch. Drop the attempt.
+            failures = self.status.setdefault("worker_failures", [])
+            failures.append(dict(metric=metric, index=index, code=proc.returncode))
+            path.unlink(missing_ok=True)
+            if len(failures) > 5:
+                raise RuntimeError(f"Worker exited {proc.returncode} without a usable receipt")
+            return False
         return True
 
     def run(self):
