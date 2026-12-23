@@ -1,0 +1,69 @@
+"""Stage pinned vendor downloads in brand-new private directories."""
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+BASE = Path.home() / "Developer/open-desktop-bench"
+PINS = json.loads(Path(__file__).with_name("downloads.json").read_text())
+OPEN = Path.home() / "Developer/open-desktop-builds/68a72401a657-1797987857003546016/src/out/Open/Chromium.app"
+INSTALLED = {"open": OPEN, "chrome": Path("/Applications/Google Chrome.app"),
+             "zen": Path("/Applications/Zen.app")}
+
+
+def verify(app):
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app],
+                   check=True, stderr=subprocess.PIPE)
+    subprocess.run(["spctl", "--assess", "--type", "execute", "-vv", app], check=True)
+
+
+def bundle(browser):
+    if browser in INSTALLED:
+        return INSTALLED[browser]
+    folder = BASE / "apps" / browser
+    path, = folder.glob("*.app")
+    if path.is_symlink() or not (folder / "verified.json").exists():
+        raise RuntimeError("Missing verified app")
+    return path
+
+
+def stage(name):
+    url, size, sha = PINS[name]
+    folder = BASE / "apps" / name
+    folder.mkdir(parents=True, exist_ok=False)
+    file = folder / url.split("/")[-1]
+    subprocess.run(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                    "--retry", "2", "--max-time", "600", "-o", file, url], check=True)
+    with file.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    if file.stat().st_size != size or (sha and sha != digest):
+        raise ValueError(f"Unexpected installer size or digest {digest}")
+    if file.suffix == ".zip":
+        subprocess.run(["ditto", "-x", "-k", file, folder], check=True)
+    else:
+        mount = folder / "image"
+        subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+                        "-mountpoint", mount, file], check=True, stdin=subprocess.DEVNULL)
+        try:
+            src, = mount.glob("*.app")
+            if src.is_symlink():
+                raise ValueError("App is a symbolic link")
+            subprocess.run(["ditto", src, folder / src.name], check=True)
+        finally:
+            subprocess.run(["hdiutil", "detach", mount], check=True)
+    app, = folder.glob("*.app")
+    verify(app)
+    (folder / "verified.json").write_text(json.dumps(dict(url=url, sha256=digest)))
+    print(name, app.name, digest, "verified", flush=True)
+
+
+if __name__ == "__main__":
+    failed = []
+    for browser in sys.argv[1:] or PINS:
+        try:
+            stage(browser)
+        except Exception as e:
+            print(browser, e, getattr(e, "stderr", None), flush=True)
+            failed.append(browser)
+    sys.exit(bool(failed))

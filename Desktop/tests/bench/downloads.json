@@ -1,0 +1,37 @@
+{
+  "helium": [
+    "https://github.com/imputnet/helium-macos/releases/download/0.23.4.1/helium_0.23.4.1_arm64-macos.dmg",
+    111513841,
+    "58cfa73de95d0a0ee843680797baa93819bd82e33dff40a266162f550ef85337"
+  ],
+  "aside": [
+    "https://releases.aside.com/dev-updater/Aside-2.0.2651.161-arm64.dmg",
+    217975439,
+    "231f0d924ec6e662aa480800d99209636d757643a6f2534685f19a66b317d9b3"
+  ],
+  "dia": [
+    "https://releases.diabrowser.com/release/Dia-latest.dmg",
+    848268262,
+    "be76ca84717c660b03ff611f73e357e15afff97bfab1ce137d5e82628cc8ad5a"
+  ],
+  "vivaldi": [
+    "https://downloads.vivaldi.com/stable/Vivaldi.8.3.4191.64.universal.dmg",
+    247745474,
+    "98d212ccf120904aaa660ce1f52015c575574b55da5c5efc8aaaab47b6d13366"
+  ],
+  "brave": [
+    "https://github.com/brave/brave-browser/releases/download/v1.101.68/Brave-Browser-arm64.dmg",
+    258519506,
+    "3adb7cb9cf76eb9c4083a8eb763267db2f56bc07709fa9fc0223cec6186d8da9"
+  ],
+  "floorp": [
+    "https://github.com/Floorp-Projects/Floorp/releases/download/v12.21.6/floorp-macOS-universal.dmg",
+    270858711,
+    "d6af3595f501371c2f4512abe0f985bc85b067ae8d8ec796da9f62be7e52501d"
+  ],
+  "orion": [
+    "https://cdn.kagi.com/updates/26_0/155.zip",
+    245451687,
+    null
+  ]
+}

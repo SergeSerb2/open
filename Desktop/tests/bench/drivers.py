@@ -1,0 +1,141 @@
+"""CDP and Marionette drive only the instance started for this sample."""
+import json
+import socket
+import time
+from urllib.request import ProxyHandler, build_opener
+
+import websocket
+
+SIZE = (1440, 900)
+ZEN_PREFS = {
+    "zen.welcome-screen.seen": True,
+    "browser.shell.checkDefaultBrowser": False,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "browser.aboutwelcome.enabled": False,
+    "marionette.prefs.recommended": False,
+}
+
+
+def configure(browser, profile, url, hidden):
+    prefs = {}
+    if browser in ("zen", "floorp"):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            prefs = dict(ZEN_PREFS, **{"marionette.port": sock.getsockname()[1]})
+        if browser == "floorp":
+            del prefs["zen.welcome-screen.seen"]
+        if hidden:
+            prefs["zen.view.compact.enable-at-startup"] = True
+        (profile / "user.js").write_text("".join(
+            f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
+        args = ["--profile", str(profile), "--no-remote", "--new-instance", "--marionette",
+                "--width", "1440", "--height", "900", url]
+    else:
+        (profile / "DevToolsActivePort").unlink(missing_ok=True)
+        if hidden and browser == "open":
+            prefs = {"open": {"compact": True}}
+            (profile / "Default").mkdir()
+            (profile / "Default/Preferences").write_text(json.dumps(prefs))
+        args = [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+                "--use-mock-keychain", "--remote-debugging-port=0", "--window-position=0,40",
+                "--window-size=1440,900", url]
+    return args, prefs
+
+
+def wait_for(probe, timeout=15):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        result = probe()
+        if result:
+            return result
+        time.sleep(.05)
+    raise TimeoutError(f"Timed out waiting for {probe.__name__}")
+
+
+class Chromium:
+    def __init__(self, profile, url):
+        active = profile / "DevToolsActivePort"
+        wait_for(active.exists)
+        self.port, path = active.read_text().splitlines()
+        self.base = f"127.0.0.1:{int(self.port)}"
+        self.http = build_opener(ProxyHandler({}))
+        self.serial = 0
+        self.browser = self.connect(f"ws://{self.base}{path}")
+        tabs = self.tabs()
+        if len(tabs) != 1 or tabs[0]["url"] != url:
+            raise RuntimeError("Unexpected startup tabs or wall")
+        self.page = self.connect(tabs[0]["webSocketDebuggerUrl"])
+        self.target = tabs[0]["id"]
+
+    def connect(self, url):
+        if not url.startswith(f"ws://{self.base}/"):
+            raise RuntimeError("Unexpected debugger host")
+        return websocket.create_connection(url, timeout=15, suppress_origin=True)
+
+    def tabs(self):
+        with self.http.open(f"http://{self.base}/json/list", timeout=5) as response:
+            return [t for t in json.load(response) if t["type"] == "page"]
+
+    def call(self, method, page=False, **params):
+        link = self.page if page else self.browser
+        self.serial += 1
+        link.send(json.dumps(dict(id=self.serial, method=method, params=params)))
+        while True:
+            msg = json.loads(link.recv())
+            if msg.get("id") == self.serial:
+                if "error" in msg:
+                    raise RuntimeError(msg["error"])
+                return msg["result"]
+
+    def js(self, script):
+        result = self.call("Runtime.evaluate", page=True,
+                           expression=f"(() => {{ {script} }})()", returnByValue=True)
+        if "exceptionDetails" in result:
+            raise RuntimeError(result["exceptionDetails"].get("exception", {}).get("description", "JS error"))
+        return result["result"].get("value")
+
+    def resize(self):
+        window = self.call("Browser.getWindowForTarget", targetId=self.target)
+        self.call("Browser.setWindowBounds", windowId=window["windowId"],
+                  bounds=dict(left=0, top=40, width=1440, height=900))
+
+    def background(self, url):
+        self.call("Target.createTarget", url=url, background=True)
+
+    def count(self):
+        return len(self.tabs())
+
+    def close(self):
+        self.call("Browser.close")
+        self.browser.close()
+        self.page.close()
+
+
+class Zen:
+    def __init__(self, port, url, pid):
+        from marionette_driver.marionette import Marionette
+        self.client = m = Marionette(host="127.0.0.1", port=port, socket_timeout=20)
+        m.start_session(timeout=15)
+        if m.session["moz:processID"] != pid or m.get_url() != url or self.count() != 1:
+            raise RuntimeError("Unexpected instance, startup tabs or wall")
+        self.front = m.current_window_handle
+
+    def js(self, script):
+        return self.client.execute_script(script, sandbox=None)
+
+    def resize(self):
+        self.client.set_window_rect(x=0, y=40, width=1440, height=900)
+
+    def background(self, url):
+        m = self.client
+        handle = m.open(type="tab", focus=False)["handle"]
+        m.switch_to_window(handle, focus=False)
+        m.navigate(url)
+        m.switch_to_window(self.front)
+
+    def count(self):
+        return len(self.client.window_handles)
+
+    def close(self):
+        # The high-level quit() requires a mozrunner-owned process.
+        self.client._send_message("Marionette:Quit", {"flags": ["eForceQuit"]})

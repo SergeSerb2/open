@@ -156,7 +156,7 @@ class Site(http.server.ThreadingHTTPServer):
                 const b = document.querySelector('{button}');
                 if (!b || b.disabled || document.readyState !== 'complete') return false;
                 if (document.hidden || !document.hasFocus()) throw Error('Not foreground');
-                window.addEventListener('blur', () => window.lostFocus = true);
+                window.addEventListener('blur', () => {{ if (!document.hasFocus()) window.lostFocus = true; }});
                 document.addEventListener('visibilitychange', () => window.lostFocus = true);
                 b.click(); return true;"""):
                 break
