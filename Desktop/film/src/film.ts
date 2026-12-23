@@ -10,11 +10,13 @@ import {Device, FULL} from '../../webui/lift/gl.js';
 import type {Program, Target, Uniforms} from '../../webui/lift/gl.js';
 import {mix, multiply, perspective, smooth, sub, view} from '../../webui/lift/math.js';
 import type {Eye} from '../../webui/lift/scene.js';
-import {BAR, FPS, OUT, fast} from '../timeline.js';
+import {BAR, COMPARE, FPS, OUT, cuts} from '../timeline.js';
+import type {Cut, Title} from '../timeline.js';
+import {NAMES, NOTE, facts, label, slotOf} from './compare.js';
 import {BRIGHT, FINISH, WORDS, WORDS_VERTEX} from './cloths.js';
 import {Indoors} from './indoors.js';
 import type {Moment} from './moment.js';
-import {moment} from './moment.js';
+import {at, moment} from './moment.js';
 import {Outdoors} from './outdoors.js';
 import type {Picture} from './outdoors.js';
 import {Words} from './words.js';
@@ -28,6 +30,7 @@ export interface Quality {
   sky: number;        // the sky is this much smaller than the picture
 }
 const SHUTTER = .5;   // of a frame
+const BEATS = BAR * FPS, COMPARE_AT = COMPARE.at;   // frames in a bar
 const STEPS = Math.round(1 / FPS / STEP);
 const PAPER = [.957, .925, .863];
 
@@ -46,7 +49,7 @@ class Film {
   private clear: WebGLTexture;
   private pictures = new Map<string, Picture>();
 
-  constructor(private canvas: HTMLCanvasElement, private q: Quality) {
+  constructor(private canvas: HTMLCanvasElement, private q: Quality, private cut: Cut) {
     [canvas.width, canvas.height] = [q.width, q.height];
     const gl = canvas.getContext('webgl2', {alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true})!;
     gl.getExtension('EXT_color_buffer_float');
@@ -60,7 +63,7 @@ class Film {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     this.indoors = new Indoors(device, letters, q.sheet, q.far);
     this.outdoors = new Outdoors(device, this.pictures, {rest: this.indoors.cloth.rest, creases: this.indoors.creases.texture, letters}, q.sky);
-    this.words = new Words(q.width, q.height);
+    this.words = new Words(q.width, q.height, this.compared(cut));
     this.add = device.program('add', FULL, `in vec2 vAt; uniform sampler2D uPicture; uniform float uPart; out vec4 outColor; void main() { outColor = textureLod(uPicture, vAt, 0.) * uPart; }`);
     this.brightPass = device.program('bright', FULL, BRIGHT);
     this.finish = device.program('finish', FULL, FINISH);
@@ -99,6 +102,7 @@ class Film {
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       this.pictures.set(name, {texture, width, height});
     }));
+    this.tags();
     while (!this.device.ready()) {
       await new Promise(done => setTimeout(done, 20));
     }
@@ -106,15 +110,45 @@ class Film {
     this.outdoors.prepare();
   }
 
-  private now(frame: number, shape = this.q.width > this.q.height ? 'wide' as const : 'tall' as const): Moment {
-    return moment(frame / FPS, shape);
+  // The words of a cut, with those of the comparison.
+  private compared(cut: Cut): Title[] {
+    const start = cut.parts.find(p => p.moment)?.at;
+    if (start === undefined) {
+      return cut.titles;
+    }
+    const wide = {x: .045, y: .90, size: .066}, tall = {x: .07, y: .115, size: .046};
+    return [...cut.titles, ...facts.map((f, k): Title => ({from: start + slotOf(k)[0] + (k ? .04 : -.04), to: start + slotOf(k)[1] - (k + 1 < facts.length ? 0 : .06), lines: [f.line], ink: 'dark', wide, tall})),
+      {from: start, to: start + slotOf(facts.length - 1)[1] - .06, lines: [], small: [NOTE], note: true, ink: 'dark', wide: {x: .045, y: .955, size: .05}, tall: {x: .07, y: .965, size: .05}}];
+  }
+
+  // The small sails that carry a name and a number.
+  private tags() {
+    facts.forEach((fact, k) => NAMES.forEach((name, i) => {
+      const [width, height] = [1024, 512], canvas = new OffscreenCanvas(width, height), pen = canvas.getContext('2d')!;
+      pen.fillStyle = i ? '#f1e7d4' : '#ff5a1f';
+      pen.fillRect(0, 0, width, height);
+      pen.fillStyle = i ? '#2a2118' : '#fff6e6';
+      pen.textAlign = 'center';
+      const write = (text: string, size: number, y: number) => {
+        pen.font = `400 ${size}px "Dela Gothic One"`;
+        pen.font = `400 ${Math.min(size, size * 900 / pen.measureText(text).width)}px "Dela Gothic One"`;
+        pen.fillText(text, width / 2, y);
+      };
+      write(name, 170, 205);
+      write(label(fact, i), 200, 430);
+      this.pictures.set(`tag-${k}-${i}`, {texture: this.upload(canvas), width, height});
+    }));
+  }
+
+  private now(frame: number): Moment {
+    return moment(frame / FPS, this.cut);
   }
 
   // Takes the cloth to this frame. A "rough" way starts a moment before the frame:
   // good for a look at the composition, never for the film.
   advance(frame: number, rough = false) {
-    const {gl} = this.device, first = OUT * BAR * FPS, inside = frame < first, part = inside ? 'inside' : 'outside';
-    let from = this.at[part];
+    const {gl} = this.device, inside = this.now(frame).bar < OUT, side = inside ? 'inside' : 'outside', start = inside ? 0 : this.leaves();
+    let from = this.at[side];
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     if (rough && (from < 0 || frame < from || frame - from > 60)) {
@@ -124,23 +158,45 @@ class Film {
       throw new Error('The film only runs forward.');
     }
     if (from < 0) {
-      from = rough ? Math.max(inside ? 0 : first, frame - (inside ? 14 : 60)) : inside ? 0 : first;
+      from = rough ? Math.max(start, frame - (inside ? 14 : 60)) : start;
       const m = this.now(from);
       if (inside) {
-        this.indoors.begin(m);
+        this.indoors.begin(rough ? m : at(0, 0, 0, this.cut, -COMPARE_AT));
       } else {
         for (let i = 0; i < 2; i++) {
           this.outdoors.step({...m, calm: 1});
         }
       }
+      if (!rough) {
+        this.skip(inside ? 0 : OUT, m.bar);
+      }
     }
     for (let i = from + 1; i <= frame; i++) {
+      const before = this.now(i - 1).bar, bar = this.now(i).bar;
+      if (bar - before > 3 / BEATS) {
+        this.skip(before, bar);
+        continue;
+      }
       for (let k = 0; k < STEPS; k++) {
         const m = this.now(i - 1 + (k + 1) / STEPS);
         inside && m.bar < OUT ? this.indoors.step(m) : inside || this.outdoors.step(m);
       }
     }
-    this.at[part] = frame;
+    this.at[side] = frame;
+  }
+
+  // The first frame of this cut that is outside the balloon.
+  private leaves(): number {
+    const {parts} = this.cut, i = parts.findIndex((p, k) => p.from + (parts[k + 1]?.at ?? 99) - p.at > OUT);
+    return Math.ceil((parts[i]!.at + Math.max(0, OUT - parts[i]!.from)) * BEATS - 1e-6);
+  }
+
+  // A short cut leaves out parts of the story. The cloth lives through them.
+  private skip(from: number, to: number) {
+    for (let i = 1; i <= Math.round((to - from) * BEATS) * STEPS; i++) {
+      const bar = from + i / STEPS / BEATS, m = at(Math.min(bar, to), bar, bar * BAR, this.cut, bar - COMPARE_AT);
+      m.bar < OUT ? this.indoors.step(m) : this.outdoors.step(m);
+    }
   }
 
   private camera = (eye: Eye): Uniforms => ({
@@ -164,7 +220,7 @@ class Film {
     device.into(this.sum);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    const blur = q.blur || (fast.find(f => m0.bar >= f.from && m0.bar < f.to)?.pictures ?? 1);
+    const blur = q.blur || (this.cut.fast.find(f => m0.film >= f.from && m0.film < f.to)?.pictures ?? 1);
     for (let i = 0; i < blur; i++) {
       let m = this.now(frame + i / blur * SHUTTER);
       if (m.outside !== m0.outside) {
@@ -220,9 +276,10 @@ class Film {
 
 let film: Film;
 Object.assign(window, {
-  async begin(q: Quality, pictures: string[]) {
+  frames: (name: string) => cuts[name]!.bars * BEATS,
+  async begin(q: Quality, pictures: string[], name: string) {
     await Promise.all(['400 100px "Dela Gothic One"', '500 20px "Instrument Sans"'].map(f => document.fonts.load(f)));
-    film = new Film(document.querySelector('canvas')!, q);
+    film = new Film(document.querySelector('canvas')!, q, cuts[name]!);
     await film.load(pictures);
   },
   async shot(frame: number, type: string, quality?: number, rough = false) {

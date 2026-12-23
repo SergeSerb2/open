@@ -21,7 +21,7 @@ await build({entryPoints: ['window.ts', 'window.css'].map(f => join(HERE, f)), b
 cpSync(join(HERE, '../../site/windows/index.html'), join(page, 'index.html'));
 
 const server = await serve(page), browser = await launch('about:blank', {flags: process.platform === 'linux' ? ['--no-sandbox'] : []});
-await browser.page.send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 800, deviceScaleFactor: 1.6, mobile: false});
+await browser.page.send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 800, deviceScaleFactor: 2, mobile: false});
 await browser.page.send('Emulation.setDefaultBackgroundColorOverride', {color: {r: 0, g: 0, b: 0, a: 0}});
 for (const [shot, box] of Object.entries(SHOTS)) {
   await browser.page.send('Page.navigate', {url: `http://127.0.0.1:${server.port}/?shot=${shot}`});
@@ -34,6 +34,10 @@ for (const [shot, box] of Object.entries(SHOTS)) {
     clip = {...await browser.js(`(() => { const r = document.querySelector('[data-open="urlbar"]').getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; })()`), scale: 1};
   }
   writeFileSync(join(out, `${shot}.png`), await browser.picture(clip ? {clip} : {}));
+  if (shot === 'morning' || shot === 'folder') {
+    // The eye comes very near to these rows.
+    writeFileSync(join(out, `${shot}-side.png`), await browser.picture({clip: {x: 0, y: 0, width: 230, height: 800, scale: 3}}));
+  }
   if (shot === 'article') {
     writeFileSync(join(out, 'strip.png'), await browser.picture({clip: {x: 0, y: 0, width: 230, height: 800, scale: 1}}));
   }

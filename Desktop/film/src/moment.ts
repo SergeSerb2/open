@@ -4,12 +4,17 @@ import type {Vec} from '../../webui/lift/math.js';
 import {clamp, mix, smooth, unit} from '../../webui/lift/math.js';
 import type {Eye} from '../../webui/lift/scene.js';
 import {DYE, STRIPES, dyes} from '../../webui/lift/tokens.js';
-import {BAR, FIRST_PAGE, OUT, asks, burns, inside, outside, prints, tracks, typed} from '../timeline.js';
-import type {Key, Step} from '../timeline.js';
+import {BAR, COMPARE, FIRST_PAGE, OUT, asks, burns, cuts, prints, tracks, typed} from '../timeline.js';
+import type {Cut, Key, Step} from '../timeline.js';
 
 type Values = {[name in keyof typeof tracks]: number};
 export interface Moment extends Values {
-  bar: number;
+  bar: number;         // of the story
+  film: number;        // the bar of this cut
+  plus: number;        // the bar of the comparison: below 0 before it, and as long as it is after it
+  late: number;        // how many bars the comparison has put in
+  compare: boolean;    // this cut has a comparison
+  tallCut: boolean;
   time: number;        // seconds
   outside: boolean;
   eye: Eye;
@@ -44,7 +49,9 @@ export function track(steps: readonly Step[], bar: number): number {
 
 // A smooth way through all keys. At each key the speed is the mean of the way
 // before and after it, so the eye never stops by accident.
-function way(keys: readonly Key[], bar: number): Eye {
+function way(all: readonly Key[], bar: number): Eye {
+  // Where the picture is only light, the eye may start again at another place.
+  const start = Math.max(0, all.findLastIndex(k => k.cut && k.bar <= bar)), stop = all.findIndex((k, i) => i > start && k.cut), keys = all.slice(start, stop < 0 ? undefined : stop);
   const values = keys.map(k => [...k.at, ...k.look, k.tall, ...(k.up ?? [0, 0, 1])]);
   let i = keys.findLastIndex(k => k.bar <= bar);
   i = clamp(i, 0, keys.length - 2);
@@ -74,18 +81,27 @@ const fires = (list: typeof burns, bar: number, time: number) => clamp(list.redu
   return Math.max(sum, power * smooth(0, .035, t) * (1 - smooth(long * .55, long, t)));
 }, 0) * (.93 + .05 * Math.sin(time * 37) + .04 * Math.sin(time * 61)), 0, 1.4);
 
-export function moment(time: number, shape: 'wide'|'tall' = 'wide'): Moment {
-  const bar = time / BAR, out = bar >= OUT;
+export function moment(time: number, cut: Cut = cuts.film!): Moment {
+  const film = time / BAR, part = cut.parts.findLast(p => p.at <= film + 1e-9) ?? cut.parts[0]!, bar = part.moment ? part.from : part.from + film - part.at;
+  return at(bar, film, time, cut, part.moment ? film - part.at : bar < COMPARE.at || !cut.compare ? bar - COMPARE.at : COMPARE.bars);
+}
+
+// The world at a bar of the story.
+export function at(bar: number, film: number, time: number, cut: Cut, plus: number): Moment {
+  const out = bar >= OUT;
   const values = Object.fromEntries(Object.entries(tracks).map(([name, steps]) => [name, track(steps as readonly Step[], bar)])) as Values;
-  const eye = way((out ? outside : inside)[shape], bar);
+  if (cut.white) {
+    values.white = Math.max(values.white, track(cut.white, film));
+  }
+  const eye = way(cut.eyes, film);
   // A camera in the air is never quite still.
-  const float = out ? .05 * smooth(7, 9, bar) * (1 - smooth(28, 28.9, bar)) : .012;
+  const float = out ? .05 * smooth(7, 9, bar) * (1 - smooth(27.6, 28.6, bar)) : .012;
   const sway: Vec = [Math.sin(time * .83) * float, 0, Math.sin(time * 1.17 + 1) * float];
   eye.at = [eye.at[0] + sway[0], eye.at[1], eye.at[2] + sway[2]];
   const last = prints.findLastIndex(p => p.from <= bar), print = prints[last];
   const before = prints[last - 1]?.page ?? FIRST_PAGE;
   return {
-    ...values, bar, time, outside: out, eye, flame: fires(burns, bar, time), ask: fires(asks, bar, time + 3), dyes: RAW, next: COLORS,
+    ...values, bar, film, plus, late: cut.compare && plus > 0 ? Math.min(plus, COMPARE.bars) : 0, compare: cut.compare, tallCut: cut.shape === 'tall', time, outside: out, eye, flame: fires(burns, bar, time), ask: fires(asks, bar, time + 3), dyes: RAW, next: COLORS,
     page: print ? {now: before, next: print.page, print: clamp((bar - print.from) / (print.to - print.from))} : {now: FIRST_PAGE, next: FIRST_PAGE, print: 0},
     bars: typed.findLast(([at]) => at <= bar)?.[1] ?? typed[0]![1],
   };

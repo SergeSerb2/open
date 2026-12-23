@@ -1,5 +1,5 @@
 // Draws frames of the film with a real clock-free step for each frame.
-//   node tools/render.mjs <pictures> <out> [--size 960x540] [--frames 0-1919] [--every 1] [--list 1,2,3]
+//   node tools/render.mjs <pictures> <out> [--cut film] [--size 960x540] [--frames 0-1919] [--every 1] [--list 1,2,3]
 //                         [--blur 0] [--rough] [--png] [--fine] [--threads 5]
 // CHROME is the path of a Chromium. A frame that is already there is not drawn again.
 import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
@@ -12,7 +12,7 @@ import {serve} from '../../site/tools/serve.mjs';
 import {build, shared} from './kit.mjs';
 
 const {values: o, positionals: [pictures, target]} = parseArgs({allowPositionals: true, options: {
-  size: {type: 'string', default: '960x540'}, frames: {type: 'string', default: '0-1919'}, every: {type: 'string', default: '1'}, list: {type: 'string'},
+  cut: {type: 'string', default: 'film'}, size: {type: 'string', default: '960x540'}, frames: {type: 'string', default: '0-99999'}, every: {type: 'string', default: '1'}, list: {type: 'string'},
   blur: {type: 'string', default: '0'}, rough: {type: 'boolean'}, png: {type: 'boolean'}, fine: {type: 'boolean'}, threads: {type: 'string', default: '5'}, load: {type: 'string', default: '10'}}});
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '../src'), out = resolve(target), page = mkdtempSync(join(tmpdir(), 'open-film-'));
 mkdirSync(out, {recursive: true});
@@ -29,15 +29,15 @@ process.chdir(page);
 const server = await serve(page), [width, height] = o.size.split('x').map(Number);
 const browser = await launch(`http://127.0.0.1:${server.port}/`, {flags: linux ? ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage'] : []});
 await wait(300);
-const names = ['morning', 'folder', 'calm', 'work', 'split', 'article', 'helper', 'french', 'english', 'crew', 'inn', 'strip', 'bar-0', 'bar-1', 'bar-2', 'bar-3'];
+const names = ['morning', 'folder', 'calm', 'work', 'split', 'article', 'helper', 'french', 'english', 'crew', 'inn', 'strip', 'bar-0', 'bar-1', 'bar-2', 'bar-3', 'morning-side', 'folder-side'];
 const quality = {width, height, blur: Number(o.blur), sheet: o.fine ? [240, 144] : [192, 112], far: o.fine ? [160, 96] : [96, 64], sky: o.fine ? 1.5 : 2};
 const busy = () => linux ? Number(readFileSync('/proc/loadavg', 'utf8').split(' ')[0]) : 0;
 const fail = message => {
   console.error(message, browser.errors.join('\n').slice(0, 3000));
   process.exit(1);
 };
-await browser.js(`begin(${JSON.stringify(quality)}, ${JSON.stringify(names)}).then(() => 1)`).catch(e => fail(e.message));
-const [first, last] = o.frames.split('-').map(Number), type = o.png ? 'image/png' : 'image/jpeg';
+await browser.js(`begin(${JSON.stringify(quality)}, ${JSON.stringify(names)}, '${o.cut}').then(() => 1)`).catch(e => fail(e.message));
+const count = await browser.js(`frames('${o.cut}')`), [first, last] = o.frames.split('-').map((v, i) => i ? Math.min(Number(v), count - 1) : Number(v)), type = o.png ? 'image/png' : 'image/jpeg';
 const frames = o.list ? o.list.split(',').map(Number) : Array.from({length: Math.floor((last - first) / Number(o.every)) + 1}, (_, i) => first + i * Number(o.every));
 const start = Date.now();
 let done = 0, waited = 0;

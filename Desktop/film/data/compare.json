@@ -1,0 +1,10 @@
+{
+  "placeholder": true,
+  "note": "Open 0.0.0  ·  machine 00  ·  day 00.00.0000",
+  "browsers": ["Open", "Zen", "Helium", "Aside"],
+  "facts": [
+    {"id": "start", "line": "Start time.", "unit": "s", "show": true, "values": {"Open": null, "Zen": null, "Helium": null, "Aside": null}},
+    {"id": "memory", "line": "Memory, 30 tabs.", "unit": "GB", "show": true, "values": {"Open": null, "Zen": null, "Helium": null, "Aside": null}},
+    {"id": "agent", "line": "Tokens, one task.", "unit": "k", "show": false, "values": {"Open": null, "Zen": null, "Helium": null, "Aside": null}}
+  ]
+}

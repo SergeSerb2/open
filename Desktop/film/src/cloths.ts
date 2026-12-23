@@ -17,17 +17,32 @@ vec3 early(float z) {
   c = mix(c, vec3(.60, .54, .40), smoothstep(.03, .13, z));
   c = mix(c, vec3(.14, .34, .47), smoothstep(.10, .30, z));
   return mix(c, vec3(.018, .085, .25), smoothstep(.26, .85, z));
+}
+uniform float uNoon;
+vec3 noon(float z) {
+  vec3 c = mix(vec3(.66, .84, .96), vec3(.36, .66, .93), smoothstep(0., .13, z));
+  c = mix(c, vec3(.085, .37, .78), smoothstep(.10, .40, z));
+  return mix(c, vec3(.012, .14, .50), smoothstep(.32, .95, z));
+}
+// The last hour of the day: honey at the edge, dust above it.
+uniform float uGold;
+vec3 gold(float z) {
+  vec3 c = mix(vec3(1.22, .47, .10), vec3(1.12, .62, .22), smoothstep(0., .05, z));
+  c = mix(c, vec3(.86, .60, .36), smoothstep(.04, .16, z));
+  c = mix(c, vec3(.34, .40, .45), smoothstep(.13, .36, z));
+  return mix(c, vec3(.05, .13, .28), smoothstep(.30, .90, z));
 }`;
 const lowSun = (shader: string) => patch(shader, ['vec3 heaven(vec3 d) {', `${EARLY}\nvec3 heaven(vec3 d) {`],
-  ['  float s = max(dot(d, uSunward), 0.);', '  c = mix(c, early(z), uEarly);\n  float s = max(dot(d, uSunward), 0.);'],
+  ['  float s = max(dot(d, uSunward), 0.);', '  c = mix(mix(mix(c, early(z), uEarly), noon(z), uNoon), gold(z), uGold);\n  float s = max(dot(d, uSunward), 0.);'],
   // The evening goes from ember to a clean dark blue.
   ['vec3(.62, .20, .10) * last, vec3(.30, .10, .17) * last', 'vec3(.80, .27, .07) * last, vec3(.24, .11, .075) * last'], ['vec3(.050, .052, .165)', 'vec3(.022, .050, .115)'], ['vec3(.010, .020, .075)', 'vec3(.004, .014, .055)'],
   ['c * vec3(1.05, .62, .66)', 'c * vec3(1.08, .66, .46)'],
-  ['(pow(s, 5.) * .22 + pow(s, 60.) * .5);', `(pow(s, 5.) * .22 * (1. - .75 * uEarly) + pow(s, 60.) * .5 * (1. - .5 * uEarly)) + vec3(1., .50, .16) * uEarly * (pow(s, 18.) * .10 + pow(s, 300.) * .9)
+  ['(pow(s, 5.) * .22 + pow(s, 60.) * .5);', `(pow(s, 5.) * .22 * (1. - .75 * max(uEarly, uNoon)) + pow(s, 60.) * .5 * (1. - .5 * uEarly)) + vec3(1., .50, .16) * uEarly * (pow(s, 18.) * .10 + pow(s, 300.) * .9)
       + vec3(5., 4.2, 3.) * smoothstep(.9992, .9996, s) * (1. - uNight);`]);
 
 export const SKY_SMALL = patch(lowSun(OUTSIDE), ['  vec3 lit = vec3(1.10, .95, .77) * (1.06 * c.g) + vec3(.21, .39, .72) * (.14 + .66 * c.b);',
-  '  vec3 lit = mix(vec3(1.10, .95, .77), vec3(1.42, .74, .34), uEarly) * (1.06 * c.g) + mix(vec3(.21, .39, .72), vec3(.10, .23, .40), uEarly) * (.14 + .66 * c.b);'],
+  `  vec3 lit = mix(mix(mix(vec3(1.10, .95, .77), vec3(1.42, .74, .34), uEarly), vec3(.80, .77, .72), uNoon), vec3(1.50, .78, .30), uGold) * (1.06 * c.g)
+      + mix(mix(mix(vec3(.21, .39, .72), vec3(.10, .23, .40), uEarly), vec3(.24, .42, .68), uNoon), vec3(.17, .22, .32), uGold) * (.14 + .66 * c.b);`],
   ['vec3(.115, .110, .215) * (.35 + .9 * c.g) + vec3(.030, .045, .115) * c.b', 'vec3(.070, .105, .200) * (.30 + .95 * c.g) + vec3(.012, .040, .105) * c.b']);
 export const SKY_LARGE = BACKDROP;
 
@@ -61,11 +76,12 @@ export const CREW_VERTEX = patch(FLEET_VERTEX, ['flat out vec3 vHue[3];', 'flat 
 export const CREW_SKIN = patch(lowSun(FLEET_CLOTH), ['uniform float uTime;', `uniform float uTime;
 uniform sampler2D uClouds;
 uniform float uDrift;
+uniform float uRise;
 flat in float vOwn;`],
   ['  float far = length(ray), seam = 0.;', `  float far = length(ray), seam = 0.;
   // The clouds hide what is still in them.
   float cover = ${TOP - DEEP}. + ${DEEP}. * textureLod(uClouds, (vPlace.xy + vec2(uDrift, 0.)) / ${PERIOD}., 1.).r;
-  float above = vPlace.z - cover, grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
+  float above = vPlace.z + uRise - cover, grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
   if (above < 5. * grain) discard;`],
   ['uDaylight * behind * .12);', 'uDaylight * behind * .42);'],
   // Each balloon has its own burner.
@@ -95,7 +111,24 @@ export const SHEET = patch(SAIL, ['uniform float uCalm;', `uniform float uCalm;
 uniform vec4 uShade;      // middle and half size of what hangs in front, in metres
 uniform vec2 uDeep;       // how dark its shadow is, and how soft
 uniform float uDim;       // the page behind a Peek
-uniform float uPageFrom;  // where the page starts, after the sidebar`],
+uniform float uPageFrom;  // where the page starts, after the sidebar
+uniform sampler2D uFine;  // the sidebar for a very near eye, now and next
+uniform sampler2D uFineNext;
+uniform float uNear;
+uniform float uSunFront;  // where the sun stands behind the sail: it turns the page (-9: it does not)
+uniform float uThrough;   // how much light comes through the cloth`],
+  ['  vec4 page = texture(uPage, spot);', `  vec4 page = texture(uPage, spot), other = texture(uNextPage, spot);
+  if (uNear > 0. && spot.x < uPageFrom) {
+    page = texture(uFine, vec2(spot.x / uPageFrom, spot.y));
+    other = texture(uFineNext, vec2(spot.x / uPageFrom, spot.y));
+  }`], ['mix(page, texture(uNextPage, spot),', 'mix(page, other,'],
+  ['* .12;\n    page =', `* .12;
+    if (uSunFront > -8.) front = (uSunFront - vAt.x - (texture(uCreases, vAt * vec2(.9, .5)).z - .5) * .05) * .8;
+    page =`],
+  ['  // The light of the burner falls', `  // The sun behind the sail: a warm place that moves through the threads.
+  float into = max(dot(-view, uSunward), 0.) * step(1e-4, behind);
+  c += pow(ink, vec3(1.15)) * uDaylight * uThrough * (pow(into, 420.) * 2.6 + pow(into, 60.) * .75 + pow(into, 9.) * .28) * (1. + .10 * grain + 3. * (slope.x + slope.y));
+  // The light of the burner falls`],
   ['  if (page.a < .5) discard;', `  if (page.a < .5) discard;
   vec2 flat_ = (vAt - .5) * uSpan, off = abs(flat_ - uShade.xy) - uShade.zw + uDeep.y * .5;
   float dark = uDeep.x * (1. - smoothstep(-uDeep.y, uDeep.y, length(max(off, 0.)) + min(max(off.x, off.y), 0.)));
@@ -156,12 +189,12 @@ void main() {
   outColor = vec4(film(c), 1.) * page.a * uThere;
 }`;
 
-// Words in the sky, behind everything that flies.
+// Words in the sky, 40 metres away: behind all that we show, in front of the far crew.
 export const WORDS_VERTEX = `
 out vec2 vAt;
 void main() {
   vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-  gl_Position = vec4(vAt * 2. - 1., 1., 1.);
+  gl_Position = vec4(vAt * 2. - 1., .99708, 1.);
 }`;
 export const WORDS = `
 in vec2 vAt;

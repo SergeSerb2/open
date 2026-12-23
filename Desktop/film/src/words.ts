@@ -2,7 +2,7 @@
 // a straight edge, like a sail that is pulled up, and go as calmly.
 
 import {clamp} from '../../webui/lift/math.js';
-import {titles} from '../timeline.js';
+import type {Title} from '../timeline.js';
 import type {Moment} from './moment.js';
 
 const INK = {dark: '#241c12', light: '#fff3dc'};
@@ -11,7 +11,7 @@ const settle = (t: number) => 1 - (1 - clamp(t)) ** 4;
 export class Words {
   readonly canvas: OffscreenCanvas;
   private pen: OffscreenCanvasRenderingContext2D;
-  constructor(private width: number, private height: number) {
+  constructor(private width: number, private height: number, private titles: Title[]) {
     this.canvas = new OffscreenCanvas(width, height);
     this.pen = this.canvas.getContext('2d')!;
   }
@@ -19,18 +19,19 @@ export class Words {
   // The words behind the balloons, or false if there are none now.
   title(m: Moment): boolean {
     const shape = this.width > this.height ? 'wide' : 'tall', {pen, width, height} = this;
-    const now = titles.filter(t => m.bar > t.from && m.bar < t.to);
+    const now = this.titles.filter(t => m.film > t.from && m.film < t.to);
     if (!now.length) {
       return false;
     }
     pen.clearRect(0, 0, width, height);
-    for (const {from, to, lines, small, ink, ...place} of now) {
-      const {x, y, size} = place[shape], px = size * height, gone = clamp((m.bar - to + .22) / .22);
+    for (const {from, to, lines, small, ink, note, ...place} of now) {
+      const little = note ? height * (shape === 'wide' ? .030 : .0165) : 0;
+      const {x, y, size} = place[shape], px = size * height, gone = clamp((m.film - to + .16) / .16);
       pen.fillStyle = INK[ink];
       [...lines.map(line => ({line, font: `400 ${px}px "Dela Gothic One"`, high: px * 1.03, space: -.03 * px, down: .16})),
-        ...(small ?? []).map(line => ({line, font: `500 ${Math.max(px * .30, height * .038)}px "Instrument Sans"`, high: Math.max(px * .30, height * .038) * 1.75, space: 0, down: .3}))]
+        ...(small ?? []).map(line => ({line, font: `500 ${little || Math.max(px * .30, height * (shape === 'wide' ? .038 : .024))}px "Instrument Sans"`, high: (little || Math.max(px * .30, height * (shape === 'wide' ? .038 : .024))) * 1.75, space: 0, down: .3}))]
           .reduce((base, {line, font, high, space, down}, i) => {
-            const top = i ? base + high : base, up = settle((m.bar - from - i * .11) / .42);
+            const top = i ? base + high : base, up = settle((m.film - from - i * .07) / .32);
             pen.save();
             pen.beginPath();
             pen.rect(0, top - high * .98, width, high * (1.0 + down));

@@ -12,7 +12,8 @@ import type {Eye} from '../../webui/lift/scene.js';
 import {CLOUD_HEIGHT, CLOUD_LIGHT} from '../../webui/lift/sky.js';
 import {BRASS, CORD, LINE as LINE_COLOR} from '../../webui/lift/tokens.js';
 import * as own from './cloths.js';
-import {HELPER, HUES, crew, poses} from './crew.js';
+import {NAMES, factAt, facts, has, slotOf} from './compare.js';
+import {CARRIER, HELPER, HUES, RIVALS, crew, poses} from './crew.js';
 import {FLAME, FLAME_VERTEX} from './flame.js';
 import type {Moment} from './moment.js';
 
@@ -25,15 +26,19 @@ export interface Picture {texture: WebGLTexture, width: number, height: number}
 export const onSail = (x: number, y: number, width: number, height: number) => ({
   at: [((x + width / 2) / 1280 - .5) * WIDE, 0, (.5 - (y + height / 2) / 800) * TALL] as Vec, span: [width / 1280 * WIDE, height / 800 * TALL] as [number, number]});
 export const SIDEBAR = 230;
-const PANE = onSail(755, 8, 517, 784), PEEK = onSail(344.6, 30, 812.8, 740), STRIP = onSail(0, 0, SIDEBAR, 800);
+const PANE = onSail(755, 8, 517, 784), STRIP = onSail(0, 0, SIDEBAR, 800);
 
-interface Banner {picture: Picture, at: Vec, span: [number, number], turn?: number, tip?: number, wave: number, there?: number, sew?: number, glow?: number}
+interface Banner {picture: Picture, at: Vec, span: [number, number], turn?: number, tip?: number, wave: number, ropes?: [Vec, Vec], there?: number, sew?: number, glow?: number}
 
 function spread(eye: Eye, wide: number): number[] {
   const f = unit(sub(eye.look, eye.at)), r = unit(cross(f, eye.up)), u = cross(r, f);
   return [...scale(r, eye.tall * wide), 0, ...scale(u, eye.tall), 0, ...f, 0, 0, 0, 0, 1];
 }
-export const sunward = (high: number) => unit([.72, -.55, Math.hypot(.72, .55) * Math.tan(high)]);
+// The place of the sun: its height, and the way round in degrees (0 is right, 90 is behind the sail).
+export const sunward = (high: number, round: number): Vec => [Math.cos(high) * Math.cos(round * Math.PI / 180), Math.cos(high) * Math.sin(round * Math.PI / 180), Math.sin(high)];
+
+// Where the bar hits, and where the Peek stops. The sun on its picture is at .82 of its width and .70 of its height.
+const BAR_AT: Vec = [.95, -.42, .35], CARD = {at: [1.4, -2.2, -.90] as Vec, span: [4.6, 4.19] as [number, number]};
 
 export class Outdoors {
   readonly sail: Cloth;
@@ -48,7 +53,7 @@ export class Outdoors {
   private heights: Target;
   private clouds: Target;
   private backdrop: Target|undefined;
-  private high = -1;
+  private sun = '';
 
   constructor(private device: Device, private pictures: Map<string, Picture>, private share: {rest: WebGLTexture, creases: WebGLTexture, letters: WebGLTexture}, private small: number) {
     const {gl} = device, weave = sail(TALL);
@@ -81,18 +86,19 @@ export class Outdoors {
 
   // The sail hangs flat at its lines when the film starts to look at it.
   step(m: Moment) {
-    this.sail.step({uEye: m.eye.at, uRay: [0, 1, 0], uStroke: [0, 0, 0], uPress: 0, uTime: m.time, uWind: m.wind, uCalm: m.calm, uTall: TALL}, 5);
+    // Something hits it, or pulls it down: a push along a line that starts far away.
+    this.sail.step({uEye: [BAR_AT[0], -60, BAR_AT[2]], uRay: [0, 1, 0], uStroke: [0, 0, -m.tug * 50], uPress: Math.max(m.punch, m.tug > 0 ? .02 : 0), uTime: m.time, uWind: m.wind, uCalm: m.calm, uTall: TALL}, 5);
   }
 
   draw(m: Moment, screen: () => void, camera: (eye: Eye) => Uniforms, size: [number, number], words: WebGLTexture|undefined) {
-    const {device, device: {gl}, p, pictures} = this, sun = sunward(m.high);
-    // The own balloon stays where it is, and the world moves down, when it jumps.
-    const eye: Eye = {...m.eye, at: sub(m.eye.at, [0, 0, m.rise]), look: sub(m.eye.look, [0, 0, m.rise])};
+    const {device, device: {gl}, p, pictures} = this, sun = sunward(m.high, m.round);
+    // The own balloon stays where it is, and the world moves down, when it jumps. A loose eye stays behind.
+    const behind: Vec = [0, 0, m.rise * m.loose], eye: Eye = {...m.eye, at: sub(m.eye.at, behind), look: sub(m.eye.look, behind)}, up = add(eye.at, [0, 0, m.rise]);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     // For each height of the sun: a limit here would make a frame depend on the ones before it.
-    if (m.high !== this.high) {
-      this.high = m.high;
+    if (sun.join() !== this.sun) {
+      this.sun = sun.join();
       device.into(this.clouds);
       p.light.use({uHeights: this.heights.texture, uSun: sun});
       device.fill();
@@ -101,7 +107,7 @@ export class Outdoors {
     const wide = size[0] / size[1], rays = spread(eye, wide), drift = m.time * SPEED;
     this.backdrop = device.smaller(this.backdrop, size[0] / this.small, size[1] / this.small);
     device.into(this.backdrop);
-    p.sky.use({uClouds: this.clouds.texture, uSunward: sun, uDrift: drift, uEye: eye.at, uNight: m.night, uEarly: m.early, uRays: rays});
+    p.sky.use({uClouds: this.clouds.texture, uSunward: sun, uDrift: drift, uEye: up, uNight: m.night, uEarly: m.early, uNoon: m.noon, uGold: m.gold, uRays: rays});
     device.fill();
 
     screen();
@@ -111,14 +117,17 @@ export class Outdoors {
     const lean = [Math.cos(m.lean), Math.sin(m.lean)];
     const common: Uniforms = {
       ...camera(eye), uDyes: m.next.flat(), uNext: m.next.flat(), uTurn: 60, uLetters: this.share.letters, uSewn: 0, uRest: this.share.rest, uCreases: this.share.creases,
-      uTwist: m.twist, uVeil: [1, 1, 1, 0], uSunward: sun, uDaylight: blend(blend([1.32, 1.08, .79], [1.55, .82, .40], m.early), [.10, .12, .25], m.night), uNight: m.night, uEarly: m.early,
+      uTwist: m.twist, uVeil: [1, 1, 1, 0], uSunward: sun, uDaylight: blend(blend(blend(blend([1.32, 1.08, .79], [1.55, .82, .40], m.early), [1.34, 1.24, 1.06], m.noon), [1.62, .92, .42], m.gold), [.10, .12, .25], m.night), uNight: m.night, uEarly: m.early, uNoon: m.noon, uGold: m.gold, uRise: m.rise,
       uExposure: 1, uTime: m.time, uFlame: scale([1, .46, .12], m.flame * 3.4 + .25), uHull: HULL, uKnot: RING, uLean: lean, uCord: CORD, uClouds: this.clouds.texture, uDrift: drift,
       uVent: 1 - smooth(7.15, 7.6, m.bar)};
 
-    const {now, next, print} = m.page, first = pictures.get(now)!, second = pictures.get(next)!, banners = this.banners(m), front = banners.find(b => b.picture !== pictures.get('strip') && b.at[0] < 9);
+    const {now, next, print} = m.page, first = pictures.get(now)!, second = pictures.get(next)!, banners = this.banners(m), front = banners.find(b => !b.ropes && b.picture !== pictures.get('strip') && b.at[0] < 9 && b.at[1] > -6);
+    const near = m.bar > 10.5 && m.bar < 13.5 && pictures.get(`${now}-side`), then = pictures.get(`${next}-side`) ?? near, shine = -eye.at[1] / sun[1];
     if (m.bar > OUT_OF_SIGHT) {
       p.sheet.use({
-        ...common, uCloth: this.sail.texture, uRest: this.sail.rest, uPage: first.texture, uNextPage: second.texture, uPrint: print, uCalm: m.calm, uSpan: [WIDE, TALL],
+        ...common, uCloth: this.sail.texture, uRest: this.sail.rest, uPage: first.texture, uNextPage: second.texture, uPrint: next === 'english' ? 1 : print, uCalm: m.calm, uSpan: [WIDE, TALL],
+        uNear: near ? 1 : 0, uFine: (near || first).texture, uFineNext: (then || second).texture, uThrough: m.through,
+        uSunFront: next === 'english' ? (print <= 0 ? -1 : print >= 1 ? 2 : (eye.at[0] + sun[0] * shine) / WIDE + .5) : -9,
         uCells: [(SAIL_COLUMNS - 1) / SAIL_CELLS[0], (SAIL_ROWS - 1) / SAIL_CELLS[1]], uRolled: m.rolled, uTallness: TALL, uDim: m.dim, uPageFrom: SIDEBAR / 1280,
         uShade: front ? [front.at[0] - .35 * -front.at[1], front.at[2] - .45 * -front.at[1], front.span[0] / 2, front.span[1] / 2] : [0, 0, 0, 0],
         uDeep: front ? [.42 * (front.there ?? 1) * Math.exp(front.at[1] * .30), .12 + .30 * -front.at[1]] : [0, 1]});
@@ -153,9 +162,10 @@ export class Outdoors {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     for (const banner of banners) {
-      if (banner.at[0] > 9 || banner.picture === pictures.get('crew')) {
-        const by = all[1]!, basket = banner.picture === pictures.get('crew') ? add(banner.at, [9, 5, 14]) : add(by.at, leaning([0, 0, -4.4], by.lean));
-        const loose = banner.picture === pictures.get('crew') ? m.dock : 0;
+      banner.ropes?.forEach((rope, i) => lines.push([add(banner.at, [(i ? 1 : -1) * banner.span[0] * .47 * Math.cos(banner.turn ?? 0), 0, banner.span[1] * .49]), rope, .07, .02]));
+      if (banner.picture === pictures.get('helper') || banner.picture === pictures.get('crew')) {
+        const by = all[1]!, basket = banner.picture === pictures.get('crew') ? add(all[CARRIER]!.at, [0, 0, -4.4]) : add(by.at, leaning([0, 0, -4.4], by.lean));
+        const loose = 0;
         if (loose < .999) {
           for (const s of [-1, 1]) {
             lines.push([add(banner.at, [s * banner.span[0] * .47, 0, banner.span[1] * .49]), add(basket, [s * .9, 0, 0]), .035, .02]);
@@ -196,25 +206,49 @@ export class Outdoors {
   private banners(m: Moment): Banner[] {
     const out: Banner[] = [], get = (name: string) => this.pictures.get(name)!, {bar} = m;
     if (bar > 14.8 && bar < 16) {
-      // The second page comes on two lines and goes to its place in the window.
-      const t = m.dock, swing = (1 - t) ** 2;
-      out.push({picture: get('crew'), at: [PANE.at[0] + 26 * swing, -.12 - 2.6 * Math.sin(Math.PI * Math.min(1, t)) * .5 - 2.2 * (1 - t), PANE.at[2] + 5.5 * swing + .5 * Math.sin(t * 9) * (1 - t)],
-        span: PANE.span, turn: -.55 * (1 - t), tip: .14 * Math.sin(t * 11) * (1 - t), wave: .16 * (1 - t) + .015});
+      // Another balloon brings the second page. It crosses the picture near the
+      // eye, turns into the wind and lands in its place in the window.
+      const t = m.dock, u = 1 - t, from: Vec = [19, -15, -7], bow: Vec = [6.5, -7.5, -6.5], to: Vec = [PANE.at[0], -.12, PANE.at[2]];
+      out.push({picture: get('crew'), at: [0, 1, 2].map(k => u * u * from[k]! + 2 * u * t * bow[k]! + t * t * to[k]!) as Vec,
+        span: PANE.span, turn: -.95 * u * (1 - .4 * u), tip: .30 * Math.sin(t * 9) * u, wave: .22 * u + .015});
     }
     if (bar > 13.1 && bar < 14.75) {
-      const open = m.command, picture = get(m.bars), wide = 6.7, high = wide * picture.height / picture.width;
-      out.push({picture, at: [1.05, -.25 - 1.55 * open, .35 + 5.2 * (1 - open)], span: [wide, high], tip: .22 * Math.sin((1 - open) * 5) * (1 - open), wave: .012 + .05 * (1 - open), there: smooth(0, .25, open), sew: 0});
+      // It falls out of the sky from behind the eye, hits the cloth and springs back once.
+      const open = m.command, away = bar > 14, since = Math.max(0, (bar - 13.5) * 2.5), picture = get(m.bars), wide = 6.7, high = wide * picture.height / picture.width;
+      // The cloth gives way, swings back and throws the bar off once.
+      const spring = away ? 0 : .22 * Math.exp(-((since - .06) ** 2) * 500) * (since > 0 ? 1 : 0) - .95 * Math.sin(Math.PI * smooth(.10, .85, since));
+      out.push({picture, at: [BAR_AT[0] + (away ? 0 : 2.4 * (1 - open)), BAR_AT[1] + spring - (away ? .8 : 13) * (1 - open), BAR_AT[2] + (away ? 4.6 : 4.2) * (1 - open)], span: [wide, high],
+        tip: away ? .2 * (1 - open) : -.9 * (1 - open) + .12 * Math.exp(-4 * since) * Math.sin(since * 14) * (since > 0 ? 1 : 0), wave: .010 + .10 * (1 - open) + .05 * Math.exp(-4 * since) * (since > 0 ? 1 : 0), there: away ? smooth(0, .5, open) : 1, sew: 0});
     }
     if (m.peek > 0) {
-      const t = m.peek, from = onSail(560, 640, 180, 30), grow = smooth(0, .75, t);
-      out.push({picture: get('inn'), at: [mix(from.at[0], PEEK.at[0], grow), -.05 - 2.5 * t, mix(from.at[2], PEEK.at[2], grow) + .2 * t], span: [PEEK.span[0] * mix(.12, .94, grow), PEEK.span[1] * mix(.12, .94, grow)],
-        tip: -.10 * (1 - t), turn: .10 * t, wave: .03, there: smooth(0, .15, t), sew: 1});
+      const t = m.peek, from = onSail(449, 687, 172, 22), grow = smooth(0, .9, t), size = mix(.10, 1, grow);
+      out.push({picture: get('inn'), at: [mix(from.at[0], CARD.at[0], grow), mix(-.05, CARD.at[1], t), mix(from.at[2], CARD.at[2], grow)], span: [CARD.span[0] * size, CARD.span[1] * size],
+        tip: -.35 * (1 - t), turn: .12 * Math.sin(t * Math.PI), wave: .03 * (1 - t), there: smooth(0, .15, t), sew: 1});
     }
-    if (bar >= 19 && bar < 20.4) {
+    if (bar >= 19 && bar < 20.2) {
+      // The left part of the window lets go, turns over in the wind and falls past the eye.
       const s = (bar - 19) * 2.5;
-      out.push({picture: get('strip'), at: [STRIP.at[0] - .55 * s, -.15 - 1.1 * s, STRIP.at[2] - 3.6 * s * s], span: STRIP.span, turn: -.35 * s, tip: .75 * s, wave: .02 + .28 * smooth(0, .8, s), sew: 1});
+      out.push({picture: get('strip'), at: [STRIP.at[0] - .95 * s, -.12 - 11.6 * s ** 1.6, STRIP.at[2] - 5.2 * s * s - m.rise], span: STRIP.span, turn: -.5 * s, tip: 2.3 * s * s, wave: .02 + .34 * smooth(0, .5, s), sew: 1});
     }
-    if (m.helper > .02 && bar < 28.5) {
+    if (m.compare && m.plus > -.7 && bar < 23.6) {
+      // Each one carries a sail with its name and its number. It turns over when the next fact comes.
+      const plus = Math.max(0, m.plus), k = factAt(plus), [from, to] = slotOf(k), FLIP = .10, all = poses(m), tall = m.tallCut;
+      const turn = k + 1 < facts.length && plus > to - FLIP ? Math.PI / 2 * ((plus - to + FLIP) / FLIP) ** 2 : k && plus < from + FLIP ? -Math.PI / 2 * (1 - (plus - from) / FLIP) ** 2 : 0;
+      NAMES.forEach((_, i) => {
+        if (!facts[k] || !has(facts[k]!, i)) {
+          return;
+        }
+        const span: [number, number] = tall ? [15, 7.5] : i ? [16, 8] : [13, 6.5], picture = get(`tag-${k}-${i}`);
+        if (i === 0) {
+          const there = smooth(-.35, -.05, m.plus) * (1 - smooth(23.02, 23.3, bar)), z = -TALL / 2 - .7 - span[1] / 2 - 9 * (1 - there);
+          there > 0 && out.push({picture, at: [0, -.1, z], span, turn, wave: .05, there: smooth(0, .4, there), glow: 1, ropes: [[-WIDE * .47, 0, -TALL * .49], [WIDE * .47, 0, -TALL * .49]]});
+        } else {
+          const by = all[RIVALS + i - 1]!, bottom = add(by.at, leaning([0, 0, -5.1], by.lean));
+          by.at[2] > -80 && out.push({picture, at: add(bottom, [0, -.4, -1.2 - span[1] / 2]), span, turn, wave: .14, glow: 1, ropes: [add(bottom, [-1, 0, .6]), add(bottom, [1, 0, .6])]});
+        }
+      });
+    }
+    if (m.helper > .02 && bar < 28) {
       const by = poses(m)[1]!, bottom = add(by.at, leaning([0, 0, -5.1], by.lean));
       out.push({picture: get('helper'), at: add(bottom, [-.1, -.6, -3.15]), span: [7.2, 4.5], wave: .10, turn: .10, glow: .85 + .4 * m.ask});
     }
