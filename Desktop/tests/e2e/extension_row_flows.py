@@ -208,9 +208,9 @@ class Flows:
         self.call("extensions.pin", id=ext_a, pinned=True)
         wait_until(lambda: self.row()["visible"], timeout=10, what="row visible")
 
-        self.call("pref.set", name="compact", value=True)
+        self.call("command.run", window=self.window, action="compact-mode-toggle")
         wait_until(
-            lambda: self.call("ui.state", window=self.window)["compact"]["state"] == "hidden",
+            lambda: self.call("ui.state", window=self.window)["sidebar"]["reveal"]["state"] == "hidden",
             timeout=10,
             what="compact sidebar hidden",
         )
@@ -218,7 +218,7 @@ class Flows:
         # Reveal floating sidebar and open popup.
         self.call("command.run", window=self.window, action="compact-mode-show-sidebar")
         wait_until(
-            lambda: self.call("ui.state", window=self.window)["compact"]["state"] == "shown",
+            lambda: self.call("ui.state", window=self.window)["sidebar"]["reveal"]["state"] == "shown",
             timeout=10,
             what="floating sidebar shown",
         )
@@ -231,18 +231,18 @@ class Flows:
         # Dismiss user-show and move pointer away: sidebar must stay open while popup is open.
         self.call("command.run", window=self.window, action="compact-mode-show-sidebar")
         self.call("input.sidebar_move", window=self.window, x=900, y=500)
-        compact_state = self.call("ui.state", window=self.window)["compact"]
+        compact_state = self.call("ui.state", window=self.window)["sidebar"]["reveal"]
         assert compact_state["state"] == "shown" and compact_state["takes_input"], compact_state
         assert "popup" in compact_state["holds"] or "bubble" in compact_state["holds"], compact_state
 
         # Closing popup releases the hold so the floating sidebar can hide.
         self.call("extensions.close_popup", window=self.window)
         wait_until(
-            lambda: self.call("ui.state", window=self.window)["compact"]["state"] == "hidden",
+            lambda: self.call("ui.state", window=self.window)["sidebar"]["reveal"]["state"] == "hidden",
             timeout=10,
             what="floating sidebar hidden after popup close",
         )
-        self.call("pref.set", name="compact", value=False)
+        self.call("command.run", window=self.window, action="compact-mode-toggle")
 
     def check_layouts_and_site_button_anchors(self):
         """API openPopup, unpinned commands, and narrow rail anchor to site button; multi-toolbar keeps horizontal icons."""
@@ -349,14 +349,19 @@ class Flows:
             assert info["kind"] == "popup", info
             state = self.row(window)
             assert not state["sidebar_row"] and state["height"] == 0, (what, state)
-            assert not self.layout(window)["regions"].get("extensions_row", {}).get("visible"), what
+            assert not state["visible"], (what, state)
             time.sleep(1)
             assert not self.call("perf.idle_state", window=window)["vsync_enabled"], f"{what} keeps drawing"
 
         before = {w["id"] for w in self.call("window.list")}
         active = self.call("ui.state", window=self.window)["content"]["tab"]
-        self.call("page.eval", target={"surface": "page", "tab": active},
-                  js=f"window.open('{self.fixtures.url('p/small')}', '', 'popup,width=500,height=400'); true")
+        self.call("page.eval", target={"tab": active},
+                  js=f"""document.body.innerHTML = '<button id="open-popup">Open popup</button>';
+                      document.querySelector('#open-popup').onclick = () =>
+                          window.open('{self.fixtures.url("p/small")}', '', 'popup,width=500,height=400');
+                      true""")
+        self.call("input.click", window=self.window,
+                  target={"surface": "page", "tab": active, "selector": "#open-popup"})
         popup = wait_until(lambda: {w["id"] for w in self.call("window.list")} - before, timeout=10, what="popup").pop()
         expect_plain(popup, "popup")
         self.call("window.close", window=popup)
@@ -375,7 +380,16 @@ class Flows:
         self.call("extensions.pin", id=ext, pinned=True)
         wait_until(lambda: self.row()["visible"], timeout=10, what="row before Import")
         self.call("welcome.import", window=self.window)
-        wait_until(lambda: self.call("welcome.state", window=self.window)["active"], timeout=10, what="Import page")
+        # The panel opens before profile discovery and the decoded backdrop.
+        # A quiet interval during either is not the final idle state.
+        def import_ready():
+            state = self.call("welcome.state", window=self.window)
+            return (state["active"] and state["page_id"] == "import" and not state["busy"]
+                    and self.call("page.eval", target={"surface": "welcome", "window": self.window},
+                                  js="""Boolean(document.querySelector('.only .scene img')?.naturalWidth) &&
+                                        document.fonts.status === 'loaded' && !document.getAnimations().length"""))
+
+        wait_until(import_ready, timeout=10, what="Import choices and still picture ready")
         wait_until(lambda: not self.call("perf.idle_state", window=self.window)["vsync_enabled"],
                    timeout=15, what="Import page at rest")
         for _ in range(4):
