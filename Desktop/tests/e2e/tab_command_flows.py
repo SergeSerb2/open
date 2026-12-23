@@ -272,8 +272,9 @@ class Flows:
 
         # Command bar "Pin to Folder" works for a normal tab too.
         normal2 = self.page("normal-bar")
-        self.call("command.run", window=self.window, action="focusURLBar")
+        self.call("input.key", window=self.window, chord="Accel+T")
         wait_until(lambda: self.call("ui.state", window=self.window).get("urlbar", {}).get("open"), timeout=5, what="urlbar open 2")
+        self.call("input.key", window=self.window, chord="Tab")
         self.call("input.type", window=self.window, text="pin to folder alpha")
         wait_until(
             lambda: any(
@@ -292,8 +293,9 @@ class Flows:
 
         # Command bar "Pin to Folder: New Folder…" opens the folder dialog.
         normal3 = self.page("normal-new-folder")
-        self.call("command.run", window=self.window, action="focusURLBar")
+        self.call("input.key", window=self.window, chord="Accel+T")
         wait_until(lambda: self.call("ui.state", window=self.window).get("urlbar", {}).get("open"), timeout=5, what="urlbar open 3")
+        self.call("input.key", window=self.window, chord="Tab")
         self.call("input.type", window=self.window, text="pin to folder new folder")
         wait_until(
             lambda: any(
@@ -392,13 +394,14 @@ class Flows:
         time.sleep(0.4)
         assert self.call("page.eval", target={"tab": tab}, js="window.__reloadSentinel") == 42
 
-        # New key Cmd+Shift+Y reloads the tab.
+        # Do not evaluate in the outgoing frame while the shortcut replaces it.
+        events = self.browser._event_client
+        events.call("window.list")  # Read through any earlier load notifications.
+        events.drain_events()
         self.call("input.key", window=self.window, chord="Accel+Shift+Y")
-        wait_until(
-            lambda: self.call("page.eval", target={"tab": tab}, js="window.__reloadSentinel === undefined"),
-            timeout=6,
-            what="new shortcut reloaded page",
-        )
+        loaded = events.wait_for_event("tab.load_finished", timeout=6)["data"]
+        assert loaded["tab"] == tab, loaded
+        assert self.call("page.eval", target={"tab": tab}, js="window.__reloadSentinel === undefined")
 
         # Clearing key_reload removes the key equivalent from the menu bar at once.
         self.call("settings.open", pane="shortcuts")
@@ -416,10 +419,15 @@ class Flows:
 
     def check_search_settings(self) -> None:
         self.call("settings.open", pane="search")
-        assert set_element(self.browser, "#pref-search-suggest")["checked"] is True
+        assert set_element(self.browser, "#pref-search-suggest")["checked"] is False
         assert set_element(self.browser, "#pref-site-search")["checked"] is True
         st0 = self.call("settings.state")
-        assert st0["search_suggest_enabled"] is True and st0["site_search_enabled"] is True, st0
+        assert st0["search_suggest_enabled"] is False and st0["site_search_enabled"] is True, st0
+        # Suggestions default off. Enable them before testing both switches off.
+        set_click(self.browser, self.window, "#pref-search-suggest")
+        wait_until(lambda: self.call("settings.state")["search_suggest_enabled"],
+                   timeout=5, what="search suggestions enabled")
+        assert set_element(self.browser, "#pref-search-suggest")["checked"] is True
 
         # With Site Search ON, typing "github" offers Tab site search.
         self.call("settings.close")
