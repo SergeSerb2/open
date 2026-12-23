@@ -281,6 +281,8 @@ constexpr Command kCommands[] = {
     {"input.key", "window:i chord:s repeat:i? surface:s?"},
     {"input.type", "window:i text:s surface:s? composition:b?"},
     {"input.click", "window:i target:d modifiers:l? button:s? count:i?"},
+    {"input.drag",
+     "window:i from_x:i from_y:i to_x:i to_y:i steps:i? cancel:b?"},
     {"space_routing.set_rules", "rules:l default_external:s?"},
     {"space_routing.list_rules", ""},
     {"space_routing.match", "url:s from_external:b?"},
@@ -930,11 +932,9 @@ void Layout(Window* window, Reply reply) {
       views::View* container =
           pane->parent() ? pane->parent() : static_cast<views::View*>(pane);
       add("pane:" + OpenTabData::Id(contents), container);
-#if BUILDFLAG(IS_MAC)
       if (auto* pane_container =
               view->multi_contents_view()->GetContentsContainerViewFor(contents))
         add("header:" + OpenTabData::Id(contents), pane_container->split_pane_header());
-#endif
     }
   }
   auto reply_layout =
@@ -3499,6 +3499,18 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
     }
     return std::move(reply).Run(Success(Value(
         Dict().Set("visible", std::move(visible)).Set("all", std::move(all)))));
+  }
+  if (cmd == "input.drag") {
+    const int steps = args.FindInt("steps").value_or(6);
+    if (steps < 1 || steps > 60) {
+      return std::move(reply).Run(
+          Error("invalid_args", "Expected 1..60 drag steps"));
+    }
+    return std::move(reply).Run(
+        SendDrag(window,
+                 gfx::Point(*args.FindInt("from_x"), *args.FindInt("from_y")),
+                 gfx::Point(*args.FindInt("to_x"), *args.FindInt("to_y")),
+                 steps, args.FindBool("cancel").value_or(false)));
   }
   if (cmd == "input.key") {
     if (const auto* surface = args.FindString("surface")) {

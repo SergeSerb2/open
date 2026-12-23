@@ -40,6 +40,11 @@ base::DictValue SendText(BrowserWindowInterface* window, std::string_view text);
 base::DictValue SendClick(BrowserWindowInterface* window,
                           gfx::Point point,
                           const base::DictValue& args);
+base::DictValue SendDrag(BrowserWindowInterface* window,
+                         gfx::Point from,
+                         gfx::Point to,
+                         int steps,
+                         bool cancel);
 base::DictValue SendKeyNative(gfx::NativeWindow native,
                               const base::DictValue& args);
 base::DictValue SendTextNative(gfx::NativeWindow native,

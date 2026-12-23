@@ -598,6 +598,66 @@ void RemovePane(tabs::TabInterface* tab) {
   }
 }
 
+bool SwapSplitPanes(tabs::TabInterface* a, tabs::TabInterface* b) {
+  if (!a || !b || a == b || !a->IsSplit() || a->GetSplit() != b->GetSplit())
+    return false;
+  auto* window = a->GetBrowserWindowInterface();
+  if (b->GetBrowserWindowInterface() != window)
+    return false;
+  auto* strip = window->GetTabStripModel();
+  const auto id = *a->GetSplit();
+  auto* split = strip->GetSplitData(id);
+  if (!split)
+    return false;
+  auto panes = split->ListTabs();
+  auto it_a = std::ranges::find(panes, a);
+  auto it_b = std::ranges::find(panes, b);
+  if (it_a == panes.end() || it_b == panes.end())
+    return false;
+  const auto visual = *split->visual_data();
+  std::iter_swap(it_a, it_b);
+  {
+    auto arranging = WindowSpaces::From(window).BeginArrange();
+    strip->RemoveSplit(id);
+    int start = strip->GetIndexOfTab(panes.front());
+    for (auto* pane : panes)
+      start = std::min(start, strip->GetIndexOfTab(pane));
+    std::vector<int> indices;
+    indices.reserve(panes.size());
+    for (auto* pane : panes) {
+      const int index = strip->GetIndexOfTab(pane);
+      if (index != start)
+        strip->MoveWebContentsAt(index, start, /*select_after_move=*/false);
+      indices.push_back(start++);
+    }
+    strip->RestoreSplit(id, indices, visual);
+  }
+  // Keep focus with the moved page without re-entering activation.
+  if (!a->IsActivated())
+    ActivateTab(a);
+  else
+    a->GetContents()->Focus();
+  SettleOrder(window);
+  WindowSpaces::From(window).Save(window);
+  return true;
+}
+
+bool SwapAdjacentPane(tabs::TabInterface* tab, bool next) {
+  if (!tab || !tab->IsSplit())
+    return false;
+  const auto panes = SplitPanes(tab);
+  if (panes.size() < 2)
+    return false;
+  const auto it = std::ranges::find(panes, tab);
+  if (it == panes.end())
+    return false;
+  const size_t index = static_cast<size_t>(it - panes.begin());
+  const size_t other =
+      next ? (index + 1) % panes.size()
+           : (index + panes.size() - 1) % panes.size();
+  return SwapSplitPanes(tab, panes[other]);
+}
+
 namespace {
 
 // An Essential belongs to every Space and stays in its place. Its page joins

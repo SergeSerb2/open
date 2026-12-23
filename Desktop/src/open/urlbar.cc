@@ -108,6 +108,10 @@ constexpr Action kActions[] = {
     {"new-split-view", "New Split View", IDC_NEW_SPLIT_TAB,
      "split tab|side by side"},
     {"expand-view", "Expand current view", 0, "close split|unsplit"},
+    {"split-view-swap-next", "Swap With Next Pane", 0,
+     "swap pane|move pane right|move pane down|reorder split"},
+    {"split-view-swap-previous", "Swap With Previous Pane", 0,
+     "swap pane|move pane left|move pane up|reorder split"},
     {"new-space", "New Space", 0, "create space|add space"},
     {"change-space-color", "Change Space Color", 0,
      "space color|space theme|gradient|change color"},
@@ -195,6 +199,8 @@ bool Available(Window* window, const Action& action) {
     return !LacksPageFor(window, IDC_COPY_URL);
   if (id == "expand-view")
     return tab->IsSplit();
+  if (id == "split-view-swap-next" || id == "split-view-swap-previous")
+    return !spaces.little() && !data.parent() && tab->IsSplit();
   if (id == "library" || id == "space-routing")
     return profile->GetPrefs()->GetBoolean("open.library.enabled") &&
            !spaces.little();
@@ -1041,6 +1047,8 @@ bool Urlbar::Run(BrowserView* owner, std::string_view id) {
     ResetPin(tab, false);
   else if (id == "expand-view")
     RemovePane(tab);
+  else if (id == "split-view-swap-next" || id == "split-view-swap-previous")
+    return SwapAdjacentPane(tab, id == "split-view-swap-next");
   else if (id == "blank-window")
     return OpenUnsyncedWindow(window->GetProfile()) != nullptr;
   else if (id == "space-routing")

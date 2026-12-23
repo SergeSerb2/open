@@ -77,6 +77,7 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "open/archive.h"
 #include "open/basics.h"
+#include "open/chrome_views.h"
 #include "open/floating_view.h"
 #include "open/little_window.h"
 #include "open/menu_bar.h"
@@ -2033,6 +2034,8 @@ class Host : public views::View,
     if (Composing() && ComposingFieldUses(code, mods))
       return false;
     if (code == ui::VKEY_ESCAPE && !mods) {
+      if (CancelSplitPaneDrag(view_))
+        return true;
       if (space_color_picker.IsOpen()) {
         if (space_color_picker.overlay()->Contains(
                 GetFocusManager()->GetFocusedView())) {

@@ -54,6 +54,7 @@
 #include "open/translate/bar_entry.h"
 #include "open/translate/config.h"
 #include "open/translate/controller.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkPath.h"
@@ -944,6 +945,65 @@ bool IsPaneSiteButton(BrowserView* owner, gfx::Point point) {
   return false;
 }
 
+constexpr int kPaneDragThreshold = 8;
+constexpr int kPanePictureWidth = 160;
+constexpr int kPanePictureHeight = 90;
+constexpr float kPanePictureRadius = 10.f;
+constexpr int kPanePictureOffset = 16;
+
+// Floating thumbnail lifted from a split pane while dragging its header.
+class PaneDragPicture : public views::View {
+  METADATA_HEADER(PaneDragPicture, views::View)
+ public:
+  explicit PaneDragPicture(std::u16string label) : label_(std::move(label)) {}
+
+  void SetBitmap(SkBitmap bitmap) {
+    bitmap_ = std::move(bitmap);
+    SchedulePaint();
+  }
+
+  void OnPaint(gfx::Canvas* canvas) override {
+    const bool dark = IsDarkTheme(this);
+    const gfx::Rect bounds = GetLocalBounds();
+    if (bounds.IsEmpty())
+      return;
+    canvas->Save();
+    canvas->sk_canvas()->clipRRect(
+        static_cast<SkRRect>(
+            gfx::RRectF(gfx::RectF(bounds), kPanePictureRadius)),
+        SkClipOp::kIntersect, true);
+    canvas->FillRect(bounds, ThemeColor(space_theme::kSail, dark));
+    if (!bitmap_.drawsNothing()) {
+      const auto image = gfx::ImageSkia::CreateFrom1xBitmap(bitmap_);
+      canvas->DrawImageInt(image, 0, 0, image.width(), image.height(),
+                           bounds.x(), bounds.y(), bounds.width(),
+                           bounds.height(), /*filter=*/true);
+    } else if (!label_.empty()) {
+      gfx::Rect text_rect = bounds;
+      text_rect.Inset(gfx::Insets::VH(0, 10));
+      canvas->DrawStringRectWithFlags(
+          label_, gfx::FontList(), ThemeColor(space_theme::kInk, dark),
+          text_rect, gfx::Canvas::TEXT_ALIGN_CENTER);
+    }
+    canvas->Restore();
+
+    gfx::RectF border_rect(bounds);
+    border_rect.Inset(0.5f);
+    cc::PaintFlags border;
+    border.setAntiAlias(true);
+    border.setStyle(cc::PaintFlags::kStroke_Style);
+    border.setStrokeWidth(1.f);
+    border.setColor(ThemeColor(space_theme::kInk, dark, 0.22));
+    canvas->DrawRoundRect(border_rect, kPanePictureRadius, border);
+  }
+
+ private:
+  std::u16string label_;
+  SkBitmap bitmap_;
+};
+BEGIN_METADATA(PaneDragPicture)
+END_METADATA
+
 class SplitPaneHeader : public views::View,
                         public content::WebContentsObserver,
                         public translate::TranslateController::Observer {
@@ -1057,18 +1117,24 @@ class SplitPaneHeader : public views::View,
         base::BindRepeating(&SplitPaneHeader::Refresh, base::Unretained(this)));
   }
 
+  ~SplitPaneHeader() override { CancelDrag(); }
+
+  void RemovedFromWidget() override { CancelDrag(); }
+
   void Attached(views::WebView* view) {
     Observe(view->web_contents());
     ObserveTranslate(view->web_contents());
     Refresh();
   }
   void Detached(views::WebView*) {
+    CancelDrag();
     ClosePortrait();
     translate_observation_.Reset();
     Observe(nullptr);
     SetVisible(false);
   }
   void WebContentsDestroyed() override {
+    CancelDrag();
     translate_observation_.Reset();
     Observe(nullptr);
   }
@@ -1118,6 +1184,9 @@ class SplitPaneHeader : public views::View,
   void Update(content::WebContents* contents,
               bool is_in_split,
               bool is_active) {
+    if (dragging_ && (!is_in_split || web_contents() != contents)) {
+      CancelDrag();
+    }
     is_in_split_ = is_in_split;
     is_active_ = is_active;
     if (web_contents() != contents) {
@@ -1129,56 +1198,113 @@ class SplitPaneHeader : public views::View,
 
   bool OnMousePressed(const ui::MouseEvent& event) override {
     FocusPaneTab();
-    pressed_ = event.location();
+    CancelDrag();
+    if (is_in_split_ && event.IsOnlyLeftMouseButton()) {
+      auto* contents = contents_view_->web_contents();
+      auto* tab = contents ? tabs::TabInterface::MaybeGetFromContents(contents)
+                           : nullptr;
+      if (tab && tab->IsSplit()) {
+        drag_armed_ = true;
+        drag_tab_ = tab->GetHandle();
+        pressed_ = event.location();
+      }
+    }
     return true;
   }
 
-  // Dragging the header over another pane swaps the two at the release.
+  // Dragging the header over another pane lifts a thumbnail and swaps the two
+  // at release.
   bool OnMouseDragged(const ui::MouseEvent& event) override {
-    if (!is_in_split_ || !event.IsOnlyLeftMouseButton() ||
-        (event.location() - pressed_).Length() < 8) {
-      OnMouseCaptureLost();
+    if (!browser_view_ || !browser_view_->multi_contents_view() ||
+        !drag_armed_ || !is_in_split_ || !event.IsOnlyLeftMouseButton()) {
+      CancelDrag();
       return true;
+    }
+    auto* dragged = drag_tab_.Get();
+    if (!dragged || !dragged->IsSplit() ||
+        dragged->GetContents() != contents_view_->web_contents()) {
+      CancelDrag();
+      return true;
+    }
+    if (!dragging_) {
+      if ((event.location() - pressed_).Length() < kPaneDragThreshold)
+        return true;
+      StartDrag(event);
     }
     gfx::Point point = event.location();
     ConvertPointToScreen(this, &point);
+    if (drag_picture_) {
+      drag_picture_->SetBounds(gfx::Rect(point.x() + kPanePictureOffset,
+                                         point.y() + kPanePictureOffset,
+                                         kPanePictureWidth,
+                                         kPanePictureHeight));
+    }
     ContentsContainerView* over = nullptr;
     for (ContentsContainerView* pane :
          browser_view_->multi_contents_view()->contents_container_views()) {
       if (pane->GetVisible() && pane->contents_view() != contents_view_ &&
-          pane->GetBoundsInScreen().Contains(point))
+          pane->GetBoundsInScreen().Contains(point)) {
         over = pane;
+      }
     }
     auto* contents = over ? over->contents_view()->web_contents() : nullptr;
     auto* tab =
         contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+    if (tab && (!tab->IsSplit() || tab->GetSplit() != dragged->GetSplit())) {
+      tab = nullptr;
+    }
     const auto handle = tab ? tab->GetHandle() : tabs::TabHandle::Null();
     if (handle != swap_with_) {
       swap_with_ = handle;
       swap_place_ = tab ? ShowPlace(over) : nullptr;
+      if (drag_picture_)
+        drag_picture_->StackAtTop();
     }
     return true;
   }
 
   void OnMouseReleased(const ui::MouseEvent& event) override {
+    const bool was_dragging = dragging_;
+    auto* dragged = drag_tab_.Get();
     auto* other = swap_with_.Get();
-    OnMouseCaptureLost();
-    auto* contents = contents_view_->web_contents();
-    auto* tab =
-        contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
-    if (!other || !tab || !tab->IsSplit() ||
-        tab->GetSplit() != other->GetSplit())
+    CancelDrag();
+    if (!was_dragging || !dragged || !other || !dragged->IsSplit() ||
+        dragged->GetSplit() != other->GetSplit()) {
       return;
-    auto panes = SplitPanes(tab);
-    std::iter_swap(std::ranges::find(panes, tab),
-                   std::ranges::find(panes, other));
-    CreateSplit(std::move(panes), SplitLayout(tab));
-    ActivateTab(tab);
+    }
+    SwapSplitPanes(dragged, other);
   }
 
-  void OnMouseCaptureLost() override {
+  void OnMouseCaptureLost() override { CancelDrag(); }
+
+  bool CancelDrag() {
+    const bool was_dragging = dragging_;
+    drag_armed_ = false;
+    dragging_ = false;
+    drag_tab_ = tabs::TabHandle::Null();
     swap_with_ = tabs::TabHandle::Null();
+    drag_weak_.InvalidateWeakPtrs();
     swap_place_.reset();
+    drag_picture_view_ = nullptr;
+    drag_picture_.reset();
+    return was_dragging;
+  }
+
+  SplitPaneDragState DragState() const {
+    SplitPaneDragState state;
+    if (!dragging_)
+      return state;
+    state.active = true;
+    if (auto* dragged = drag_tab_.Get())
+      state.dragged_tab = OpenTabData::Id(dragged);
+    if (auto* target = swap_with_.Get())
+      state.target_tab = OpenTabData::Id(target);
+    if (drag_picture_) {
+      const gfx::Size sz = drag_picture_->GetWindowBoundsInScreen().size();
+      state.picture_width = sz.width();
+      state.picture_height = sz.height();
+    }
+    return state;
   }
 
   void OnThemeChanged() override {
@@ -1205,6 +1331,58 @@ class SplitPaneHeader : public views::View,
   }
 
  private:
+  void StartDrag(const ui::MouseEvent& event) {
+    dragging_ = true;
+    auto* host_widget = GetWidget();
+    auto* contents = contents_view_->web_contents();
+    if (!host_widget || host_widget->IsClosed() || !contents)
+      return;
+    gfx::Point point = event.location();
+    ConvertPointToScreen(this, &point);
+    auto picture = std::make_unique<views::Widget>();
+    views::Widget::InitParams params(
+        views::Widget::InitParams::CLIENT_OWNS_WIDGET,
+        views::Widget::InitParams::TYPE_POPUP);
+    params.name = "PaneDragPicture";
+    params.parent = host_widget->GetNativeView();
+    params.opacity = views::Widget::InitParams::WindowOpacity::kTranslucent;
+    params.activatable = views::Widget::InitParams::Activatable::kNo;
+    params.shadow_type = views::Widget::InitParams::ShadowType::kDrop;
+    params.accept_events = false;
+    params.bounds =
+        gfx::Rect(point.x() + kPanePictureOffset,
+                  point.y() + kPanePictureOffset, kPanePictureWidth,
+                  kPanePictureHeight);
+    picture->Init(std::move(params));
+    drag_picture_view_ = picture->SetContentsView(
+        std::make_unique<PaneDragPicture>(
+            FormatCompactHost(contents->GetVisibleURL())));
+    picture->ShowInactive();
+    picture->StackAtTop();
+    drag_picture_ = std::move(picture);
+
+    if (auto* rwhv = contents->GetRenderWidgetHostView()) {
+      const float scale = display::Screen::Get()
+                              ->GetDisplayNearestWindow(
+                                  host_widget->GetNativeWindow())
+                              .device_scale_factor();
+      rwhv->CopyFromSurface(
+          gfx::Rect(),
+          gfx::Size(base::ClampRound(kPanePictureWidth * scale),
+                    base::ClampRound(kPanePictureHeight * scale)),
+          base::Seconds(2),
+          base::BindOnce(&SplitPaneHeader::OnDragThumbnail,
+                         drag_weak_.GetWeakPtr()));
+    }
+  }
+
+  void OnDragThumbnail(const content::CopyFromSurfaceResult& result) {
+    if (dragging_ && drag_picture_view_ && result.has_value() &&
+        !result->bitmap.drawsNothing()) {
+      drag_picture_view_->SetBitmap(result->bitmap);
+    }
+  }
+
   void FocusPaneTab() {
     auto* contents = contents_view_->web_contents();
     if (!contents)
@@ -1482,9 +1660,14 @@ class SplitPaneHeader : public views::View,
   raw_ptr<IconButton> inspector_ = nullptr;
   bool is_in_split_ = false;
   bool is_active_ = false;
+  bool drag_armed_ = false;
+  bool dragging_ = false;
   gfx::Point pressed_;
+  tabs::TabHandle drag_tab_ = tabs::TabHandle::Null();
   tabs::TabHandle swap_with_ = tabs::TabHandle::Null();
   std::unique_ptr<views::Widget> swap_place_;
+  std::unique_ptr<views::Widget> drag_picture_;
+  raw_ptr<PaneDragPicture> drag_picture_view_ = nullptr;
   raw_ptr<IconButton> back_ = nullptr;
   raw_ptr<IconButton> forward_ = nullptr;
   raw_ptr<IconButton> reload_ = nullptr;
@@ -1499,6 +1682,7 @@ class SplitPaneHeader : public views::View,
       translate_observation_{this};
   std::unique_ptr<PortraitDialog> capture_dialog_;
   std::unique_ptr<views::Widget> capture_widget_;
+  base::WeakPtrFactory<SplitPaneHeader> drag_weak_{this};
   base::WeakPtrFactory<SplitPaneHeader> weak_{this};
 };
 BEGIN_METADATA(SplitPaneHeader)
@@ -1816,6 +2000,37 @@ void SetSplitPaneHeaderTopCorners(views::View* header,
   if (header) {
     static_cast<SplitPaneHeader*>(header)->SetTopRoundedCorners(radii);
   }
+}
+
+bool CancelSplitPaneDrag(BrowserView* browser_view) {
+  if (!browser_view || !browser_view->multi_contents_view())
+    return false;
+  bool canceled = false;
+  for (ContentsContainerView* pane :
+       browser_view->multi_contents_view()->contents_container_views()) {
+    if (auto* header = pane->split_pane_header()) {
+      canceled |= static_cast<SplitPaneHeader*>(header)->CancelDrag();
+    }
+  }
+  if (canceled) {
+    if (auto* widget = browser_view->GetWidget())
+      widget->ReleaseCapture();
+  }
+  return canceled;
+}
+
+SplitPaneDragState GetSplitPaneDragState(BrowserView* browser_view) {
+  if (!browser_view || !browser_view->multi_contents_view())
+    return {};
+  for (ContentsContainerView* pane :
+       browser_view->multi_contents_view()->contents_container_views()) {
+    if (auto* header = pane->split_pane_header()) {
+      auto state = static_cast<SplitPaneHeader*>(header)->DragState();
+      if (state.active)
+        return state;
+    }
+  }
+  return {};
 }
 
 }  // namespace open_desktop

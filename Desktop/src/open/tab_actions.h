@@ -100,6 +100,8 @@ bool RunGlance(BrowserWindowInterface* window, GlanceCommand command);
 void ExpandPeek(tabs::TabInterface* peek);
 void ToggleSplit(tabs::TabInterface* tab);
 void RemovePane(tabs::TabInterface* tab);
+bool SwapSplitPanes(tabs::TabInterface* a, tabs::TabInterface* b);
+bool SwapAdjacentPane(tabs::TabInterface* tab, bool next);
 void ActivateTab(tabs::TabInterface* tab);
 void ActivateSpace(BrowserWindowInterface* window,
                    const Space& space,

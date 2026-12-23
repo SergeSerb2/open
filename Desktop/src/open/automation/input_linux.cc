@@ -1,8 +1,11 @@
 #include "open/automation/commands.h"
 
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "open/chrome_views.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/base_window.h"
@@ -135,6 +138,64 @@ base::DictValue SendClick(BrowserWindowInterface* window,
                           gfx::Point point,
                           const base::DictValue& args) {
   return SendClickNative(window->GetWindow()->GetNativeWindow(), point, args);
+}
+
+base::DictValue SendDrag(BrowserWindowInterface* window,
+                         gfx::Point from,
+                         gfx::Point to,
+                         int steps,
+                         bool cancel) {
+  auto* view = BrowserView::GetBrowserViewForBrowser(window);
+  if (!view || !view->GetWidget() || view->GetWidget()->IsClosed())
+    return Error("no_such_window", "Window closed");
+  view->GetWidget()->LayoutRootViewIfNecessary();
+  gfx::NativeWindow native = window->GetWindow()->GetNativeWindow();
+  auto* host = native->GetHost();
+  auto to_pixels = [&](gfx::Point p) {
+    gfx::PointF loc(p);
+    aura::Window::ConvertPointToTarget(native, host->window(), &loc);
+    host->ConvertDIPToPixels(&loc);
+    return loc;
+  };
+  const gfx::PointF start_px = to_pixels(from);
+  ui::MouseEvent down(ui::EventType::kMousePressed, start_px, start_px,
+                      ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                      ui::EF_LEFT_MOUSE_BUTTON);
+  down.SetClickCount(1);
+  if (host->SendEventToSink(&down).dispatcher_destroyed)
+    return Error("not_visible", "Window closed during drag");
+  for (int i = 1; i <= steps; ++i) {
+    const double t = static_cast<double>(i) / steps;
+    const gfx::PointF cur_px = to_pixels(
+        gfx::Point(base::ClampRound(from.x() + (to.x() - from.x()) * t),
+                   base::ClampRound(from.y() + (to.y() - from.y()) * t)));
+    ui::MouseEvent move(ui::EventType::kMouseDragged, cur_px, cur_px,
+                        ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON, 0);
+    if (host->SendEventToSink(&move).dispatcher_destroyed)
+      return Error("not_visible", "Window closed during drag");
+  }
+  const auto drag_state = GetSplitPaneDragState(view);
+  if (cancel) {
+    base::DictValue esc;
+    esc.Set("chord", "Escape");
+    SendKey(window, esc);
+  }
+  const gfx::PointF end_px = to_pixels(to);
+  ui::MouseEvent up(ui::EventType::kMouseReleased, end_px, end_px,
+                    ui::EventTimeForNow(), ui::EF_LEFT_MOUSE_BUTTON,
+                    ui::EF_LEFT_MOUSE_BUTTON);
+  up.SetClickCount(1);
+  if (host->SendEventToSink(&up).dispatcher_destroyed)
+    return Error("not_visible", "Window closed during drag");
+  if (native->HasCapture())
+    native->ReleaseCapture();
+  return Success(base::Value(
+      base::DictValue()
+          .Set("lifted", drag_state.active)
+          .Set("dragged", drag_state.dragged_tab)
+          .Set("target", drag_state.target_tab)
+          .Set("picture_width", drag_state.picture_width)
+          .Set("picture_height", drag_state.picture_height)));
 }
 
 }  // namespace open_desktop::automation
