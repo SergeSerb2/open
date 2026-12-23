@@ -1,0 +1,117 @@
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -21,6 +21,8 @@
+ 
+ #include "open/agents/agents.h"
+ #include "open/agents/guard.h"
++#include "open/adblock/hooks.h"
++#include "open/adblock/service.h"
+ #include "base/base_switches.h"
+ #include "base/byte_size.h"
+ #include "base/check.h"
+@@ -7110,6 +7112,9 @@
+     bool is_for_network_service) {
+   open_desktop::agents::MaybeHoldRequests(browser_context, frame, type,
+                                           request_initiator, factory_builder);
++  open_desktop::adblock::MaybeProxyURLLoaderFactoryForAdBlock(
++      open_desktop::adblock::Service::Get(browser_context), frame,
++      type, request_initiator, isolation_info, factory_builder);
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   auto* web_request_api =
+       extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
+@@ -7286,7 +7291,9 @@
+ bool ChromeContentBrowserClient::WillInterceptWebSocket(
+     content::RenderFrameHost* frame,
+     content::BrowserContext* browser_context) {
+-  if (open_desktop::agents::ChecksConnections(frame)) {
++  if (open_desktop::agents::ChecksConnections(frame) ||
++      open_desktop::adblock::AdBlockWantsWebSocket(
++          open_desktop::adblock::Service::Get(browser_context), frame)) {
+     return true;
+   }
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+@@ -7334,6 +7341,23 @@
+   if (open_desktop::agents::StopsConnection(frame, url)) {
+     return;
+   }
++  open_desktop::adblock::AdBlockCreateWebSocket(
++      frame ? open_desktop::adblock::Service::Get(frame->GetBrowserContext())
++            : nullptr,
++      frame, std::move(factory), url, site_for_cookies, user_agent,
++      std::move(handshake_client), std::move(options),
++      base::BindOnce(&ChromeContentBrowserClient::ContinueCreateWebSocket));
++}
++
++void ChromeContentBrowserClient::ContinueCreateWebSocket(
++    content::RenderFrameHost* frame,
++    WebSocketFactory factory,
++    const GURL& url,
++    const net::SiteForCookies& site_for_cookies,
++    const std::optional<std::string>& user_agent,
++    mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
++        handshake_client,
++    content::ContentBrowserClient::WebSocketOptions options) {
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   // TODO(crbug.com/40195467): Request w/o a frame also should be proxied.
+   if (!frame) {
+@@ -7345,7 +7369,7 @@
+ 
+   CHECK(web_request_api, base::NotFatalUntil::M163);
+   if (!web_request_api->MayHaveProxiesForFrame(frame)) {
+-    // Only an agent's tab comes here without a proxy.
++    // Agent and ad blocking checks can intercept without an extension.
+     std::vector<network::mojom::HttpHeaderPtr> headers;
+     if (user_agent) {
+       headers.push_back(network::mojom::HttpHeader::New(
+@@ -7379,6 +7403,23 @@
+                                                std::string(), false));
+     return;
+   }
++  auto* frame = content::RenderFrameHost::FromID(process_id, frame_routing_id);
++  open_desktop::adblock::AdBlockWillCreateWebTransport(
++      frame ? open_desktop::adblock::Service::Get(frame->GetBrowserContext())
++            : nullptr,
++      process_id, frame_routing_id, url, initiator_origin,
++      std::move(handshake_client), std::move(callback),
++      base::BindOnce(&ChromeContentBrowserClient::ContinueWillCreateWebTransport));
++}
++
++void ChromeContentBrowserClient::ContinueWillCreateWebTransport(
++    int process_id,
++    int frame_routing_id,
++    const GURL& url,
++    const url::Origin& initiator_origin,
++    mojo::PendingRemote<network::mojom::WebTransportHandshakeClient>
++        handshake_client,
++    WillCreateWebTransportCallback callback) {
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+   // TODO(crbug.com/40195467): Add a unit test which calls
+--- a/chrome/browser/chrome_content_browser_client.h
++++ b/chrome/browser/chrome_content_browser_client.h
+@@ -781,6 +781,25 @@
+           handshake_client,
+       WillCreateWebTransportCallback callback) override;
+ 
++  // Resume extension handling after the asynchronous filter check.
++  static void ContinueCreateWebSocket(
++      content::RenderFrameHost* frame,
++      WebSocketFactory factory,
++      const GURL& url,
++      const net::SiteForCookies& site_for_cookies,
++      const std::optional<std::string>& user_agent,
++      mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
++          handshake_client,
++      content::ContentBrowserClient::WebSocketOptions options);
++  static void ContinueWillCreateWebTransport(
++      int process_id,
++      int frame_routing_id,
++      const GURL& url,
++      const url::Origin& initiator_origin,
++      mojo::PendingRemote<network::mojom::WebTransportHandshakeClient>
++          handshake_client,
++      WillCreateWebTransportCallback callback);
++
+   bool WillCreateRestrictedCookieManager(
+       network::mojom::RestrictedCookieManagerRole role,
+       content::BrowserContext* browser_context,

@@ -1,0 +1,52 @@
+# Copyright 2026 The Open Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+source_set("adblock") {
+  sources = [
+    "cosmetics_host.cc",
+    "cosmetics_host.h",
+    "hooks.cc",
+    "hooks.h",
+    "lists.cc",
+    "lists.h",
+    "matcher.cc",
+    "matcher.h",
+    "service.cc",
+    "service.h",
+    "socket_hooks.h",
+    "tab_helper.cc",
+    "tab_helper.h",
+    "url_loader_factory.cc",
+    "url_loader_factory.h",
+  ]
+
+  deps = [
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser:resources",
+    "//components/pref_registry",
+    "//crypto",
+    "//mojo/public/cpp/system",
+    "//open/adblock/third_party/easylist",
+    "//services/network/public/cpp",
+    "//ui/base",
+  ]
+  public_deps = [
+    "//base",
+    "//components/keyed_service/core",
+    "//components/prefs",
+    "//content/public/browser",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//open/adblock/mojom",
+    "//open/adblock/rust:open_adblock_rust",
+    "//services/network/public/mojom",
+    "//services/service_manager/public/cpp",
+    "//url",
+  ]
+  visibility = [
+    "//chrome/browser/*",
+    "//chrome/browser:*",
+    "//open/*",
+  ]
+}

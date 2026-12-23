@@ -1,0 +1,29 @@
+# Copyright 2026 The Open Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+source_set("renderer") {
+  sources = [
+    "isolated_world.h",
+    "page_script.cc",
+    "page_script.h",
+    "renderer_agent.cc",
+    "renderer_agent.h",
+  ]
+  deps = [
+    "//chrome/common",
+    "//gin",
+    "//third_party/blink/public:blink",
+  ]
+  # The agent's public header exposes these types. Keep GN include checking
+  # enabled for the renderer client.
+  public_deps = [
+    "//base",
+    "//content/public/renderer",
+    "//mojo/public/cpp/bindings",
+    "//open/adblock/mojom",
+    "//url",
+    "//v8",
+  ]
+  visibility = [ "//chrome/renderer:*" ]
+}
