@@ -6,7 +6,7 @@ from urllib.request import ProxyHandler, build_opener
 
 import websocket
 
-SIZE = (1440, 900)
+SIZE = (1440, 840)
 ZEN_PREFS = {
     "zen.welcome-screen.seen": True,
     "browser.shell.checkDefaultBrowser": False,
@@ -24,12 +24,16 @@ def configure(browser, profile, url, hidden):
             prefs = dict(ZEN_PREFS, **{"marionette.port": sock.getsockname()[1]})
         if browser == "floorp":
             del prefs["zen.welcome-screen.seen"]
+            prefs["startup.homepage_welcome_url"] = ""
+            prefs["startup.homepage_welcome_url.additional"] = ""
+            prefs["floorp.releaseNotes.mode"] = "disabled"
+            prefs["floorp.releaseNotes.choiceConfirmed"] = True
         if hidden:
             prefs["zen.view.compact.enable-at-startup"] = True
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()))
         args = ["--profile", str(profile), "--no-remote", "--new-instance", "--marionette",
-                "--width", "1440", "--height", "900", url]
+                "--width", str(SIZE[0]), "--height", str(SIZE[1]), url]
     else:
         (profile / "DevToolsActivePort").unlink(missing_ok=True)
         if hidden and browser == "open":
@@ -37,8 +41,8 @@ def configure(browser, profile, url, hidden):
             (profile / "Default").mkdir()
             (profile / "Default/Preferences").write_text(json.dumps(prefs))
         args = [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
-                "--use-mock-keychain", "--remote-debugging-port=0", "--window-position=0,40",
-                "--window-size=1440,900", url]
+                "--use-mock-keychain", "--remote-debugging-port=0", "--window-position=0,33",
+                f"--window-size={SIZE[0]},{SIZE[1]}", url]
     return args, prefs
 
 
@@ -53,7 +57,12 @@ def wait_for(probe, timeout=15):
 
 
 class Chromium:
-    def __init__(self, profile, url):
+    def __init__(self, profile, url, browser):
+        self.shell = set()
+        if browser == "open":
+            # The sidebar and overlay WebUIs also register as CDP pages.
+            self.shell = {"chrome://open-sidebar/" + path
+                          for path in ("", "page.html", "panels.html")}
         active = profile / "DevToolsActivePort"
         wait_for(active.exists)
         self.port, path = active.read_text().splitlines()
@@ -74,7 +83,8 @@ class Chromium:
 
     def tabs(self):
         with self.http.open(f"http://{self.base}/json/list", timeout=5) as response:
-            return [t for t in json.load(response) if t["type"] == "page"]
+            return [t for t in json.load(response) if t["type"] == "page"
+                    and t["url"] not in self.shell]
 
     def call(self, method, page=False, **params):
         link = self.page if page else self.browser
@@ -97,7 +107,7 @@ class Chromium:
     def resize(self):
         window = self.call("Browser.getWindowForTarget", targetId=self.target)
         self.call("Browser.setWindowBounds", windowId=window["windowId"],
-                  bounds=dict(left=0, top=40, width=1440, height=900))
+                  bounds=dict(left=0, top=33, width=SIZE[0], height=SIZE[1]))
 
     def background(self, url):
         self.call("Target.createTarget", url=url, background=True)
@@ -124,7 +134,7 @@ class Zen:
         return self.client.execute_script(script, sandbox=None)
 
     def resize(self):
-        self.client.set_window_rect(x=0, y=40, width=1440, height=900)
+        self.client.set_window_rect(x=0, y=33, width=SIZE[0], height=SIZE[1])
 
     def background(self, url):
         m = self.client

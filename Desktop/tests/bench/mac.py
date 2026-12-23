@@ -120,3 +120,21 @@ def census(root, existing):
     if end["started"] != stats["started"] or end["exited"] != stats["exited"]:
         raise RuntimeError("Resource coalition changed during snapshot")
     return dict(group=group, bytes_by_pid=sizes, stats=stats)
+
+
+def cpu_users():
+    # ucomm is the kernel's short process name, never argv or a process title.
+    rows = []
+    for line in output("ps", "-Aco", "%cpu=,ucomm=").splitlines():
+        share, name = line.split(None, 1)
+        rows.append(dict(name=name.strip(), cpu=float(share)))
+    return sorted(rows, key=lambda row: row["cpu"], reverse=True)
+
+
+def scanners(users):
+    return [row for row in users if
+            row["name"].lower().startswith(("syspolicyd", "corespotlightd", "xprotect"))]
+
+
+def scanning(users):
+    return sum(row["cpu"] for row in scanners(users)) >= 1

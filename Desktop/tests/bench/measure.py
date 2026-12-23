@@ -22,7 +22,7 @@ def owns(pid, profile):
 
 
 def find_pid(binary, profile, old):
-    for line in mac.output("ps", "-axo", "pid=,comm=").splitlines():
+    for line in mac.output("ps", "-axww", "-o", "pid=,comm=").splitlines():
         pid, _, path = line.strip().partition(" ")
         if int(pid) not in old and path.strip() == str(binary) and owns(int(pid), profile):
             return int(pid)
@@ -115,7 +115,7 @@ def launch(app, profile, site, sample, startup):
                 stdout=subprocess.DEVNULL).returncode == 0)
             driver = Zen(port, url, pid)
         else:
-            driver = Chromium(profile, url)
+            driver = Chromium(profile, url, sample["browser"])
         if not startup:
             driver.resize()
         time.sleep(1)
@@ -196,6 +196,11 @@ def monitor(sample):
 def qualify(sample, key):
     state = sample[key] = mac.conditions()
     problems = mac.issues(state)
+    if "scanners" in sample:
+        users = mac.cpu_users()
+        state["scanners"] = mac.scanners(users)
+        if mac.scanning(users):
+            problems.append("macOS scan active")
     if state["power"] != sample["before"]["power"]:
         problems.append("power source changed")
     if problems:

@@ -61,9 +61,14 @@ def schedule(args):
     return dict(seed=args.seed, rounds=args.rounds, code=code_id(), jobs=jobs)
 
 
-def attempt(job, path, locked):
+def attempt(job, path, locked, *, night=False):
     import mac
     sample = dict(job, invalid=[], status="INVALID")
+    if night:
+        users = mac.cpu_users()
+        sample.update(top_cpu=users[:12], scanners=mac.scanners(users))
+        if mac.scanning(users):
+            sample["invalid"].append("macOS scan active")
     before = sample["before"] = mac.conditions()
     sample["invalid"].extend(mac.issues(before))
     if not locked and not sample["invalid"]:
