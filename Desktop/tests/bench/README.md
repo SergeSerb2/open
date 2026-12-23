@@ -19,7 +19,7 @@ export BENCH_HEAVY="$HOME/Developer/open-desktop-builds/loop-65/tools/machine/he
 "$(dirname "$BENCH_HEAVY")/queue.sh"
 python code/bench.py run runs/control-01 chrome control --seed 729
 python code/summary.py runs/control-01
-python code/bench.py run runs/nav-01 open,chrome,zen navigation --seed 2212
+python code/bench.py run runs/nav-01 open,chrome,floorp navigation --seed 2212
 python code/summary.py runs/nav-01
 ```
 
@@ -39,8 +39,63 @@ the 2026-12-22 comparison research. The folders under `apps/` are never
 overwritten. Both strict `codesign` verification and `spctl` assessment must
 pass before a downloaded browser runs. Do not change quarantine or answer
 permission dialogs. Stop on a permission prompt. Do not sign in. An unexpected
-tab, a missing page, a driver error or a failed geometry check stops further
-attempts for that browser.
+tab, a missing page or a driver error stops further attempts for that browser.
+
+## Overnight on the M1
+
+Use a private copy of these files in `night/` under the benchmark directory.
+Use the Python environment and `BENCH_HEAVY` above. Check the queue first.
+
+```sh
+python night/night.py runs/dry-02 --browsers open,chrome,vivaldi,floorp --dry-run
+python night/night.py runs/night-20261222 --browsers open,chrome,vivaldi,floorp
+cat runs/night-20261222/status.json
+tail -1 runs/night-20261222/waiting.jsonl
+# To stop only this run
+touch runs/night-20261222/STOP
+```
+
+Choose unused paths for new runs. A dry run stays in the foreground for one
+cycle. A busy cycle writes `rejected.json` before any launch. The regular
+command detaches from SSH, keeps the M1 awake with a PID-bound caffeinate
+assertion and stops at 07:00 Mac time or after five rounds of each metric.
+Each eligible app gets a disposable, uncounted launch. The first counted
+attempt waits for ten minutes without competing tickets or screen jobs.
+At 23:30 that extra grace period ends. Occupied locks and machine limits
+always take priority. Each ticket uses nonblocking screen acquisition.
+
+The wait log records short kernel names and CPU percentages each minute.
+Scanners (syspolicyd, corespotlightd and XProtect) must total less than
+1% CPU at preflight and launch. Signature checks precede the ten-second
+quiet interval. Never edit the live copy during a run.
+
+Inspect `warmup-*.json` and `runner.log` for setup failures. Each metric
+has a shuffled plan and immutable `attempt-*.json` files. Environmental
+rejections retry the same slot after releasing both locks. The final attempt
+also has a `sample-*.json` link for `python night/summary.py runs/night-20261222/control`.
+Run the control summary before interpreting other metrics. A missed first
+window or wrong initial bounds invalidates that startup observation. It
+does not disqualify subsequent measurements with verified resized windows.
+
+### M1 setup evidence, 2026-12-22
+
+- VERIFIED in `runs/night-verify/digests`, `*.image.sign`, `*.copy.sign`
+  and `*.spctl`. Helium, Brave and Zen 1.27.1b matched the pinned SHA-256.
+  Gatekeeper accepted all six apps. Strict codesign rejected all six with
+  “resource fork, Finder information, or similar detritus not allowed” and
+  “Disallowed xattr com.apple.FinderInfo”. None was launched. Ardia failed
+  the visible window check after 60 seconds (`ardia.probe8`).
+- VERIFIED in `chrome.probe` and `*.probe9`. macOS clamped the requested
+  900-point height to 877. Open, Chrome, Vivaldi and Floorp all met the
+  new exact 1440 × 840 bounds after resize on the 1512 × 982 2x display.
+  All four passed foreground navigation and background loading in uncounted
+  probes. Initial size and paint order can still fail on Open and Chrome.
+- VERIFIED in `chrome.probe4` and `floorp.probe4`. The live coalition count,
+  census, `ps` PID rows and `footprint --noCategories -f bytes` PID sets
+  agreed for 14 Chrome and 15 Floorp processes. No children or responsible
+  processes were outside either group. The summed per-PID byte counts
+  differed by 0 and 98,304 respectively across successive snapshots.
+  These probes under load are coverage checks only.
 
 ## What a sample means
 
@@ -92,7 +147,7 @@ seconds apart. Record machine, OS, browser version, settings, power, load,
 pressure and thermal state. Repeat checks around each sample and every five
 seconds in long measurements. Reject abnormal pressure, serious or critical
 thermal state, CPU limits or power changes. Keep raw JSON private. Require
-1440 × 900 on screen, a visible focused fixture and the expected tab count.
+1440 × 840 on screen, a visible focused fixture and the expected tab count.
 No retry overwrites a result. A failed control rules out a comparison.
 
 ## First check, 2026-12-22
