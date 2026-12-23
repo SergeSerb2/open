@@ -9,7 +9,6 @@
 #include "open/live_folders.h"
 
 #include <algorithm>
-#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -229,15 +228,23 @@ bool IsOfflineNetError(int net_error) {
          net_error == net::ERR_CONNECTION_TIMED_OUT;
 }
 
+// The entity for "&" goes last, so that text that shows an entity stays text.
 std::string UnescapeHtml(std::string text) {
-  base::ReplaceSubstringsAfterOffset(&text, 0, "&amp;", "&");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&lt;", "<");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&gt;", ">");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&quot;", "\"");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&#39;", "'");
   base::ReplaceSubstringsAfterOffset(&text, 0, "&#x27;", "'");
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&amp;", "&");
   base::TrimWhitespaceASCII(text, base::TRIM_ALL, &text);
   return text;
+}
+
+// The text inside an element, without the tags in it.
+std::string TextOfHtml(std::string html) {
+  const re2::RE2 tag(R"RE(<(?:[^>"]|"[^"]*")*>)RE", re2::RE2::Latin1);
+  re2::RE2::GlobalReplace(&html, tag, "");
+  return base::CollapseWhitespaceASCII(UnescapeHtml(std::move(html)), false);
 }
 
 std::string RepoFromGitHubUrl(const GURL& url) {
@@ -259,55 +266,63 @@ bool LooksLikeGitHubLoginPage(const std::string& html) {
          html.contains("name=\"login\"");
 }
 
-bool ParseGitHubHtml(const std::string& html,
-                     const GURL& base_url,
-                     int max_items,
-                     std::vector<FeedItem>* out_items) {
-  if (LooksLikeGitHubLoginPage(html))
-    return false;
-  static constexpr auto kPatterns = std::to_array<std::string_view>({
-      R"RE(<a\b[^>]*data-testid="issue-listitem-title-link"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>)RE",
-      R"RE(<a\b[^>]*href="([^"]+)"[^>]*data-testid="issue-listitem-title-link"[^>]*>([^<]+)</a>)RE",
-      R"RE(<a\b[^>]*id="issue_\d+_link"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>)RE",
-      R"RE(<a\b[^>]*href="([^"]+)"[^>]*id="issue_\d+_link"[^>]*>([^<]+)</a>)RE",
-  });
+// The results of a GitHub page. An empty list means that GitHub said there are
+// none. Without a value we do not know the page, and nothing may close.
+std::optional<std::vector<FeedItem>> ParseGitHubHtml(std::string html,
+                                                     const GURL& base_url,
+                                                     int max_items) {
+  // Scripts and templates are not on the page, and can hold any markup.
+  const re2::RE2 hidden(
+      R"RE((?is)<(?:script|template)\b.*?</(?:script|template)>)RE",
+      re2::RE2::Latin1);
+  re2::RE2::GlobalReplace(&html, hidden, "");
+
+  const re2::RE2 link(R"RE((?is)<a\b((?:[^>"]|"[^"]*")*)>(.*?)</a>)RE",
+                      re2::RE2::Latin1);
+  const re2::RE2 title_link(
+      R"RE((?i)(?:^|\s)(?:data-testid="issue-listitem-title-link"|id="issue_[^"]*"))RE",
+      re2::RE2::Latin1);
+  const re2::RE2 href(R"RE((?i)(?:^|\s)href="([^"]+)")RE", re2::RE2::Latin1);
+  std::vector<FeedItem> items;
   base::flat_set<std::string> seen;
-  for (std::string_view pattern : kPatterns) {
-    re2::RE2 regex(pattern);
-    std::string_view input(html);
+  std::string_view input(html);
+  std::string attributes;
+  std::string inner;
+  while (static_cast<int>(items.size()) < max_items &&
+         re2::RE2::FindAndConsume(&input, link, &attributes, &inner)) {
     std::string raw_href;
-    std::string raw_title;
-    while (re2::RE2::FindAndConsume(&input, regex, &raw_href, &raw_title)) {
-      if (static_cast<int>(out_items->size()) >= max_items)
-        break;
-      GURL resolved = base_url.Resolve(UnescapeHtml(raw_href));
-      if (!resolved.is_valid() || !resolved.SchemeIsHTTPOrHTTPS())
-        continue;
-      std::string id = std::string(resolved.path());
-      if (id.empty())
-        id = resolved.spec();
-      if (!seen.insert(id).second)
-        continue;
-      std::string title = UnescapeHtml(raw_title);
-      if (title.empty())
-        title = resolved.spec();
-      std::string sublabel = RepoFromGitHubUrl(resolved);
-      out_items->push_back({std::move(id), std::move(title),
-                            std::move(sublabel), std::move(resolved)});
+    if (!re2::RE2::PartialMatch(attributes, title_link) ||
+        !re2::RE2::PartialMatch(attributes, href, &raw_href)) {
+      continue;
     }
-    if (!out_items->empty())
-      break;
+    GURL resolved = base_url.Resolve(UnescapeHtml(std::move(raw_href)));
+    if (!resolved.is_valid() || !resolved.SchemeIsHTTPOrHTTPS())
+      continue;
+    std::string id(resolved.path());
+    if (!seen.insert(id).second)
+      continue;
+    std::string title = TextOfHtml(inner);
+    if (title.empty())
+      title = resolved.spec();
+    std::string sublabel = RepoFromGitHubUrl(resolved);
+    items.push_back({std::move(id), std::move(title), std::move(sublabel),
+                     std::move(resolved)});
   }
-  return true;
+  const re2::RE2 no_results(
+      R"RE((?is)\bclass="[^"]*blankslate[^"]*".{0,800}?\bno results\b)RE",
+      re2::RE2::Latin1);
+  if (items.empty() && !re2::RE2::PartialMatch(html, no_results))
+    return std::nullopt;
+  return items;
 }
 
-bool ParseGitHubJson(const base::Value& root,
-                     const GURL& base_url,
-                     int max_items,
-                     std::vector<FeedItem>* out_items) {
+// The same for GitHub's JSON answer.
+std::optional<std::vector<FeedItem>> ParseGitHubJson(const base::Value& root,
+                                                     const GURL& base_url,
+                                                     int max_items) {
   const auto* dict = root.GetIfDict();
   if (!dict)
-    return false;
+    return std::nullopt;
   const base::ListValue* results = nullptr;
   if (const auto* payload = dict->FindDict("payload")) {
     if (const auto* route =
@@ -322,16 +337,20 @@ bool ParseGitHubJson(const base::Value& root,
   if (!results)
     results = dict->FindList("items");
   if (!results)
-    return false;
+    return std::nullopt;
 
+  std::vector<FeedItem> items;
   base::flat_set<std::string> seen;
   for (const auto& entry_val : *results) {
-    if (static_cast<int>(out_items->size()) >= max_items)
+    if (static_cast<int>(items.size()) >= max_items)
       break;
     const auto* item = entry_val.GetIfDict();
     if (!item)
       continue;
-    const auto* raw_url = item->FindString("url");
+    // The pull request dashboard calls it "permalink".
+    const auto* raw_url = item->FindString("permalink");
+    if (!raw_url)
+      raw_url = item->FindString("url");
     if (!raw_url)
       raw_url = item->FindString("html_url");
     if (!raw_url)
@@ -368,12 +387,15 @@ bool ParseGitHubJson(const base::Value& root,
     }
     if (sublabel.empty())
       sublabel = RepoFromGitHubUrl(resolved);
-    out_items->push_back({std::move(id), std::move(title), std::move(sublabel),
-                          std::move(resolved)});
+    items.push_back({std::move(id), std::move(title), std::move(sublabel),
+                     std::move(resolved)});
   }
-  return true;
+  if (items.empty() && !results->empty())
+    return std::nullopt;
+  return items;
 }
 
+// False for a document that is not a feed, or whose items we cannot read.
 bool ParseFeedXml(const base::Value& root,
                   int max_items,
                   int64_t time_range_ms,
@@ -429,6 +451,8 @@ bool ParseFeedXml(const base::Value& root,
         }
       }
       nodes = FindChildrenByLocalName(*channel, "item");
+    } else {
+      return false;
     }
   } else {
     if (const auto* channel = FindChildByLocalName(root, "channel")) {
@@ -445,11 +469,16 @@ bool ParseFeedXml(const base::Value& root,
       }
     }
     nodes = FindChildrenByLocalName(root, "item");
+    // Other RDF documents have neither.
+    if (nodes.empty() && !FindChildByLocalName(root, "channel")) {
+      return false;
+    }
   }
 
   const base::Time now = base::Time::Now();
   const base::Time cutoff = now - base::Milliseconds(time_range_ms);
   std::vector<std::pair<base::Time, FeedItem>> dated_items;
+  bool readable = nodes.empty();
 
   for (const auto* node : nodes) {
     std::string title;
@@ -515,6 +544,7 @@ bool ParseFeedXml(const base::Value& root,
     if (!base::Time::FromString(date_str.c_str(), &item_time)) {
       continue;
     }
+    readable = true;
     if (time_range_ms > 0 && item_time < cutoff) {
       continue;
     }
@@ -534,7 +564,7 @@ bool ParseFeedXml(const base::Value& root,
     }
     out_items->push_back(std::move(item));
   }
-  return true;
+  return readable;
 }
 
 BrowserWindowInterface* FindWindowForFolder(Profile* profile,
@@ -1070,25 +1100,31 @@ class LiveFoldersService : public base::SupportsUserData::Data {
           base::TrimWhitespaceASCII(*body, base::TRIM_LEADING);
       if (mime == "application/json" || trimmed.starts_with("{")) {
         auto parsed = base::JSONReader::Read(*body, base::JSON_PARSE_RFC);
-        std::vector<FeedItem> items;
-        if (!parsed.has_value() ||
-            !ParseGitHubJson(*parsed, final_url, entry->max_items, &items)) {
+        const auto items =
+            parsed ? ParseGitHubJson(*parsed, final_url, entry->max_items)
+                   : std::nullopt;
+        if (!items) {
           FailFetch(folder_id, "failed-fetch");
           return;
         }
-        ApplyFetchedItems(folder_id, items, FeedInfo());
+        ApplyFetchedItems(folder_id, *items, FeedInfo());
         return;
       }
       if (!mime.starts_with("text/html") && !mime.starts_with("text/plain")) {
         FailFetch(folder_id, "failed-fetch");
         return;
       }
-      std::vector<FeedItem> items;
-      if (!ParseGitHubHtml(*body, final_url, entry->max_items, &items)) {
+      if (LooksLikeGitHubLoginPage(*body)) {
         FailFetch(folder_id, "github-no-auth");
         return;
       }
-      ApplyFetchedItems(folder_id, items, FeedInfo());
+      const auto items =
+          ParseGitHubHtml(std::move(*body), final_url, entry->max_items);
+      if (!items) {
+        FailFetch(folder_id, "failed-fetch");
+        return;
+      }
+      ApplyFetchedItems(folder_id, *items, FeedInfo());
       return;
     }
     if (status != 200 || !body || !final_url.SchemeIsHTTPOrHTTPS()) {
