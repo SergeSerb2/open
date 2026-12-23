@@ -1871,7 +1871,8 @@
     return true;
   }
 
-  function flushMutations(records = mutations.takeRecords()): void {
+  function flushMutations(
+      records: MutationRecord[] = mutations.takeRecords()): void {
     if (!records.length || !activeSession) {
       return;
     }

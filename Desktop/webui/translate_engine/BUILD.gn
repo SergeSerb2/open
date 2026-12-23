@@ -29,6 +29,9 @@ build_webui("build") {
     "//open/translate:mojom_ts__generator",
   ]
   ts_deps = [ "//ui/webui/resources/mojo:build_ts" ]
+
+  # The worker is a plain script: it calls importScripts().
+  ts_tsconfig_base = "../tsconfig_base.json"
   extra_grdp_deps = [ ":vendor_grdp" ]
   extra_grdp_files = [ "$target_gen_dir/vendor.grdp" ]
 }

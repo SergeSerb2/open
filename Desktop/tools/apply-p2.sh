@@ -21,7 +21,7 @@ printf 'inline constexpr char kTranslateModelBaseUrl[] = "%s";\n' "${OPEN_TRANSL
 printf 'inline constexpr char kTranslateManifestPublicKey[] = "%s";\n' "${OPEN_TRANSLATE_MANIFEST_PUBLIC_KEY:-}" >> open/translate/build_config.h
 printf 'inline constexpr unsigned long long kTranslateManifestMinSerial = %sULL;\n' "${OPEN_TRANSLATE_MANIFEST_MIN_SERIAL:-1}" >> open/translate/build_config.h
 cp "$desktop/webui/prototype/compile.py" open/webui/
-cp "$desktop/webui/sidebar/"{BUILD.gn,page.html,page.ts,page.css,panels.html,panels.css,panels.ts,overlay.html,overlay.ts,sidebar.html,sidebar.css,tokens.css,mark.png} open/webui/
+cp "$desktop/webui/sidebar/"{BUILD.gn,tsconfig_base.json,page.html,page.ts,page.css,panels.html,panels.css,panels.ts,overlay.html,overlay.ts,sidebar.html,sidebar.css,tokens.css,mark.png} open/webui/
 mkdir -p open/webui/sidebar open/webui/overlays/{toast,urlbar}
 cp "$desktop/webui/sidebar/"{sidebar,calendar,cloths,media,model,render,reveal,favicon,folder-icon,space-pager,drag-layout,drag}.ts open/webui/sidebar/
 cp "$desktop/webui/overlays/"{elements,surface}.ts open/webui/overlays/

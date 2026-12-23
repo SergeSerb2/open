@@ -73,7 +73,7 @@ TranslateEngineUI::TranslateEngineUI(content::WebUI* web_ui)
       network::mojom::CSPDirectiveName::DefaultSrc, "default-src 'none';");
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::ScriptSrc,
-      "script-src 'self' 'wasm-unsafe-eval';");
+      "script-src chrome-untrusted://resources 'self' 'wasm-unsafe-eval';");
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::WorkerSrc, "worker-src 'self';");
   source->OverrideContentSecurityPolicy(
