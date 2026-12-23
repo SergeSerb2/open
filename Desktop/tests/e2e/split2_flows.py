@@ -24,8 +24,8 @@ from pathlib import Path
 
 from backend_open import OpenBackend
 from fixtures_server import FixtureServer
-from protocol import choose_menu, flatten_tree_tabs, read_menu, wait_until
-from scenarios.p0 import bootstrap_start
+from protocol import choose_menu, read_menu, wait_until
+from scenarios.p0 import bootstrap_start, flatten_tree_tabs
 from scenarios.p1 import set_element
 
 IS_MAC = sys.platform == "darwin"
