@@ -18,12 +18,15 @@
  #if !BUILDFLAG(IS_ANDROID)
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
-@@ -1206,6 +1206,8 @@
+@@ -1206,6 +1206,11 @@
                params->source_contents));
          }
          contents_to_navigate_or_insert = tab_to_insert->GetContents();
-+        open_desktop::agents::AttachOpened(params->source_contents,
-+                                           contents_to_navigate_or_insert);
++        // A tab that the person opens from an agent's tab stays theirs.
++        if (params->is_renderer_initiated) {
++          open_desktop::agents::AttachOpened(params->source_contents,
++                                             contents_to_navigate_or_insert);
++        }
  
          apps::SetAppIdForWebContents(params->browser->GetProfile(),
                                       contents_to_navigate_or_insert,
