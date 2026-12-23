@@ -12,6 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/supports_user_data.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
@@ -1795,6 +1796,25 @@ constexpr char kCalendarEnabled[] = "open.integrations.google_calendar.enabled";
 constexpr char kCalendarPrompted[] =
     "open.integrations.google_calendar.prompted";
 constexpr char kPills[] = "open.integrations.pills";
+constexpr char kCalendarRemindersKey[] =
+    "open.integrations.google_calendar.reminders";
+
+struct CalendarReminders : base::SupportsUserData::Data {
+  std::set<std::string> sent;
+
+  static CalendarReminders* For(Profile* profile, bool create) {
+    if (!profile || profile->IsOffTheRecord())
+      return nullptr;
+    auto* data = static_cast<CalendarReminders*>(
+        profile->GetUserData(kCalendarRemindersKey));
+    if (!data && create) {
+      auto created = std::make_unique<CalendarReminders>();
+      data = created.get();
+      profile->SetUserData(kCalendarRemindersKey, std::move(created));
+    }
+    return data;
+  }
+};
 
 }  // namespace
 
@@ -1887,9 +1907,25 @@ base::DictValue CalendarPanel(BrowserWindowInterface* window,
       .Set("kind", "events")
       .Set("prompted", prompted)
       .Set("provider_enabled", prefs->GetBoolean(kCalendarEnabled))
+      .Set("reminder_minutes",
+           prefs->GetInteger(
+               "open.integrations.google_calendar.reminder_minutes"))
+      .Set("reminded_count", CalendarReminderCount(window->GetProfile()))
       .Set("pill_enabled",
            last && last->GetBrowserWindowInterface() == window &&
                OpenTabData::From(last).pinned_entry() && CalendarPill(last));
+}
+
+bool MarkCalendarReminderSent(Profile* profile, std::string_view event_key) {
+  auto* reminders = CalendarReminders::For(profile, /*create=*/true);
+  if (!reminders || event_key.empty())
+    return false;
+  return reminders->sent.emplace(event_key).second;
+}
+
+int CalendarReminderCount(Profile* profile) {
+  auto* reminders = CalendarReminders::For(profile, /*create=*/false);
+  return reminders ? static_cast<int>(reminders->sent.size()) : 0;
 }
 
 }  // namespace open_desktop

@@ -2926,6 +2926,8 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
         "integrations.enabled",
         "integrations.google_calendar.enabled",
         "integrations.google_calendar.prompted",
+        "integrations.github.enabled",
+        "integrations.github.prompted",
         "translate.enabled",
         "privacy.global_privacy_control"};
     if (std::ranges::contains(switches, name)) {
@@ -3281,11 +3283,19 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
           Error("rejected", "Live Folder unavailable",
                 Dict().Set("reason", "non-normal-window")));
     const auto& type = *args.FindString("type");
-    if (type != "rss") {
+    const bool is_rss = type == "rss";
+    const bool is_github_pr = type == "github:pull-requests";
+    const bool is_github_issues = type == "github:issues";
+    if (!is_rss && !is_github_pr && !is_github_issues) {
       return std::move(reply).Run(
           Error("invalid_args", "Unsupported live folder type"));
     }
-    GURL url(*args.FindString("url"));
+    std::string raw_url = *args.FindString("url");
+    if (raw_url.empty() && !is_rss) {
+      raw_url = is_github_pr ? "https://github.com/pulls"
+                             : "https://github.com/issues/assigned";
+    }
+    GURL url(raw_url);
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
       return std::move(reply).Run(Error("invalid_args", "Invalid feed URL"));
     }

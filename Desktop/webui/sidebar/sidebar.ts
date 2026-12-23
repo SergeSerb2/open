@@ -221,8 +221,9 @@ function timeAgo(timestampMs: number): string {
 
 function liveFolderErrorLabel(error: string): string {
   switch (error) {
-    case 'github-no-auth': return 'Not signed in to GitHub';
+    case 'github-no-auth': return 'Sign in to GitHub';
     case 'github-no-filter': return 'Filter is not set';
+    case 'offline': return 'Offline';
     default: return 'Failed to update';
   }
 }
@@ -275,6 +276,7 @@ const actions: SidebarActions = {
   mediaAction: (tabId, action) => sidebar.mediaAction(tabId, action),
   mediaSeek: (tabId, pos) => sidebar.mediaSeek(tabId, pos),
   retryLiveFolder: id => sidebar.retryLiveFolder(id),
+  respondIntegrationOffer: (service, accept) => sidebar.respondIntegrationOffer(service, accept),
 };
 const {render, moveSelected} = mountSidebar(root, {
   ...actions,
@@ -524,6 +526,7 @@ page.showSidebar.addListener(model => {
     newTabTop: model.newTabTop,
     loading: model.loading,
     notice: model.notice,
+    integrationOffer: model.integrationOffer,
     update: model.updateOverdue ? "overdue" : model.updateReady ? "ready" : undefined,
     downloads: model.downloads ? downloadProgress(model.downloads) : null,
   });
@@ -538,7 +541,7 @@ page.showSidebar.addListener(model => {
   }
   if (changed) window.dispatchEvent(new Event('OpenSpaceLockChanged'));
   updatePanel(model.calendarPrompt);
-  calendar.update(model.calendarContexts, pills, calendarAnchor);
+  calendar.update(model.calendarContexts, pills, calendarAnchor, model.calendarReminderMinutes);
   if (model.revision) {
     void slideEnd().then(() => sidebar.rendered(model.revision));
   }
@@ -754,8 +757,12 @@ async function showMenu(target: Element, x: number, y: number) {
     if (id === activeSpace && !space.locked) {
       items.push(
           action('menu-new-folder', 'New Folder', () => create([], null)),
-          submenu('menu-live-folder', 'Live Folder', [
-            action('menu-new-rss-live-folder', 'RSS Feed',
+          submenu('menu-live-folder', 'New Live Folder', [
+            action('menu-new-github-prs-live-folder', 'GitHub Pull Requests',
+                () => void sidebar.createLiveFolder('github:pull-requests', '', 'GitHub Pull Requests')),
+            action('menu-new-github-issues-live-folder', 'GitHub Issues',
+                () => void sidebar.createLiveFolder('github:issues', '', 'GitHub Issues')),
+            action('menu-new-rss-live-folder', 'RSS Feed…',
                 () => editLiveFolderUrl('RSS Feed', '', value => {
                   void sidebar.createLiveFolder('rss', value, '');
                 })),

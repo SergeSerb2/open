@@ -173,6 +173,8 @@ void SetCalendarPill(tabs::TabInterface* tab, bool enabled);
 base::DictValue CalendarPanel(BrowserWindowInterface* window,
                               std::string_view action,
                               tabs::TabInterface* tab = nullptr);
+bool MarkCalendarReminderSent(Profile* profile, std::string_view event_key);
+int CalendarReminderCount(Profile* profile);
 
 }  // namespace open_desktop
 

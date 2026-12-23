@@ -9,6 +9,7 @@
 #include "open/live_folders.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -20,8 +21,10 @@
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
@@ -35,6 +38,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
@@ -48,6 +52,7 @@
 #include "content/public/browser/web_contents.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
+#include "net/base/url_util.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/sidebar_store.h"
@@ -59,6 +64,7 @@
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
+#include "third_party/re2/src/re2/re2.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 
@@ -208,6 +214,166 @@ bool IsAllowedIconMime(std::string_view mime) {
          mime == "image/gif" || mime == "image/webp" || mime == "image/svg+xml";
 }
 
+bool IsGitHubType(std::string_view type) {
+  return type == "github:pull-requests" || type == "github:issues";
+}
+
+bool IsOfflineNetError(int net_error) {
+  return net_error == net::ERR_INTERNET_DISCONNECTED ||
+         net_error == net::ERR_NETWORK_CHANGED ||
+         net_error == net::ERR_NAME_NOT_RESOLVED ||
+         net_error == net::ERR_CONNECTION_REFUSED ||
+         net_error == net::ERR_CONNECTION_FAILED ||
+         net_error == net::ERR_ADDRESS_UNREACHABLE ||
+         net_error == net::ERR_TIMED_OUT ||
+         net_error == net::ERR_CONNECTION_TIMED_OUT;
+}
+
+std::string UnescapeHtml(std::string text) {
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&amp;", "&");
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&lt;", "<");
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&gt;", ">");
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&quot;", "\"");
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&#39;", "'");
+  base::ReplaceSubstringsAfterOffset(&text, 0, "&#x27;", "'");
+  base::TrimWhitespaceASCII(text, base::TRIM_ALL, &text);
+  return text;
+}
+
+std::string RepoFromGitHubUrl(const GURL& url) {
+  std::string_view path = url.path();
+  if (!path.empty() && path.front() == '/')
+    path.remove_prefix(1);
+  const size_t first = path.find('/');
+  if (first == std::string_view::npos)
+    return {};
+  const size_t second = path.find('/', first + 1);
+  if (second == std::string_view::npos)
+    return {};
+  return std::string(path.substr(0, second));
+}
+
+bool LooksLikeGitHubLoginPage(const std::string& html) {
+  return html.contains("action=\"/session\"") ||
+         html.contains("id=\"login_field\"") ||
+         html.contains("name=\"login\"");
+}
+
+bool ParseGitHubHtml(const std::string& html,
+                     const GURL& base_url,
+                     int max_items,
+                     std::vector<FeedItem>* out_items) {
+  if (LooksLikeGitHubLoginPage(html))
+    return false;
+  static constexpr auto kPatterns = std::to_array<std::string_view>({
+      R"RE(<a\b[^>]*data-testid="issue-listitem-title-link"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>)RE",
+      R"RE(<a\b[^>]*href="([^"]+)"[^>]*data-testid="issue-listitem-title-link"[^>]*>([^<]+)</a>)RE",
+      R"RE(<a\b[^>]*id="issue_\d+_link"[^>]*href="([^"]+)"[^>]*>([^<]+)</a>)RE",
+      R"RE(<a\b[^>]*href="([^"]+)"[^>]*id="issue_\d+_link"[^>]*>([^<]+)</a>)RE",
+  });
+  base::flat_set<std::string> seen;
+  for (std::string_view pattern : kPatterns) {
+    re2::RE2 regex(pattern);
+    std::string_view input(html);
+    std::string raw_href;
+    std::string raw_title;
+    while (re2::RE2::FindAndConsume(&input, regex, &raw_href, &raw_title)) {
+      if (static_cast<int>(out_items->size()) >= max_items)
+        break;
+      GURL resolved = base_url.Resolve(UnescapeHtml(raw_href));
+      if (!resolved.is_valid() || !resolved.SchemeIsHTTPOrHTTPS())
+        continue;
+      std::string id = std::string(resolved.path());
+      if (id.empty())
+        id = resolved.spec();
+      if (!seen.insert(id).second)
+        continue;
+      std::string title = UnescapeHtml(raw_title);
+      if (title.empty())
+        title = resolved.spec();
+      std::string sublabel = RepoFromGitHubUrl(resolved);
+      out_items->push_back({std::move(id), std::move(title),
+                            std::move(sublabel), std::move(resolved)});
+    }
+    if (!out_items->empty())
+      break;
+  }
+  return true;
+}
+
+bool ParseGitHubJson(const base::Value& root,
+                     const GURL& base_url,
+                     int max_items,
+                     std::vector<FeedItem>* out_items) {
+  const auto* dict = root.GetIfDict();
+  if (!dict)
+    return false;
+  const base::ListValue* results = nullptr;
+  if (const auto* payload = dict->FindDict("payload")) {
+    if (const auto* route =
+            payload->FindDict("pullsDashboardSurfaceContentRoute")) {
+      results = route->FindList("results");
+    }
+    if (!results)
+      results = payload->FindList("results");
+  }
+  if (!results)
+    results = dict->FindList("results");
+  if (!results)
+    results = dict->FindList("items");
+  if (!results)
+    return false;
+
+  base::flat_set<std::string> seen;
+  for (const auto& entry_val : *results) {
+    if (static_cast<int>(out_items->size()) >= max_items)
+      break;
+    const auto* item = entry_val.GetIfDict();
+    if (!item)
+      continue;
+    const auto* raw_url = item->FindString("url");
+    if (!raw_url)
+      raw_url = item->FindString("html_url");
+    if (!raw_url)
+      raw_url = item->FindString("path");
+    if (!raw_url || raw_url->empty())
+      continue;
+    GURL resolved = base_url.Resolve(*raw_url);
+    if (!resolved.is_valid() || !resolved.SchemeIsHTTPOrHTTPS())
+      continue;
+    std::string id;
+    if (const auto* str_id = item->FindString("id")) {
+      id = *str_id;
+    } else if (auto num_id = item->FindInt("id")) {
+      id = base::NumberToString(*num_id);
+    } else if (auto number = item->FindInt("number")) {
+      id = RepoFromGitHubUrl(resolved) + "#" + base::NumberToString(*number);
+    }
+    if (id.empty())
+      id = std::string(resolved.path());
+    if (!seen.insert(id).second)
+      continue;
+    std::string title;
+    if (const auto* t = item->FindString("title")) {
+      base::TrimWhitespaceASCII(*t, base::TRIM_ALL, &title);
+    }
+    if (title.empty())
+      title = resolved.spec();
+    std::string sublabel;
+    if (const auto* repo = item->FindString("repo")) {
+      sublabel = *repo;
+    } else if (const auto* repo_dict = item->FindDict("repository")) {
+      if (const auto* nwo = repo_dict->FindString("nameWithOwner"))
+        sublabel = *nwo;
+    }
+    if (sublabel.empty())
+      sublabel = RepoFromGitHubUrl(resolved);
+    out_items->push_back({std::move(id), std::move(title), std::move(sublabel),
+                          std::move(resolved)});
+  }
+  return true;
+}
+
 bool ParseFeedXml(const base::Value& root,
                   int max_items,
                   int64_t time_range_ms,
@@ -283,6 +449,7 @@ bool ParseFeedXml(const base::Value& root,
 
   const base::Time now = base::Time::Now();
   const base::Time cutoff = now - base::Milliseconds(time_range_ms);
+  std::vector<std::pair<base::Time, FeedItem>> dated_items;
 
   for (const auto* node : nodes) {
     std::string title;
@@ -319,6 +486,11 @@ bool ParseFeedXml(const base::Value& root,
             FindChildByLocalName(*node, is_atom ? "updated" : "pubDate")) {
       date_str = ExtractText(*date_el);
     }
+    if (date_str.empty() && !is_atom) {
+      if (const auto* dc_date_el = FindChildByLocalName(*node, "date")) {
+        date_str = ExtractText(*dc_date_el);
+      }
+    }
 
     std::string sublabel;
     if (const auto* author_el = FindChildByLocalName(*node, "author")) {
@@ -347,11 +519,20 @@ bool ParseFeedXml(const base::Value& root,
       continue;
     }
 
+    dated_items.emplace_back(
+        item_time, FeedItem{std::move(item_id), std::move(title),
+                            std::move(sublabel), std::move(parsed)});
+  }
+
+  std::stable_sort(dated_items.begin(), dated_items.end(),
+                   [](const auto& a, const auto& b) {
+                     return a.first > b.first;
+                   });
+  for (auto& [time, item] : dated_items) {
     if (static_cast<int>(out_items->size()) >= max_items) {
       break;
     }
-    out_items->push_back({std::move(item_id), std::move(title),
-                          std::move(sublabel), std::move(parsed)});
+    out_items->push_back(std::move(item));
   }
   return true;
 }
@@ -374,7 +555,14 @@ BrowserWindowInterface* FindWindowForFolder(Profile* profile,
 
 class LiveFoldersService : public base::SupportsUserData::Data {
  public:
-  explicit LiveFoldersService(Profile* profile) : profile_(profile) { Load(); }
+  explicit LiveFoldersService(Profile* profile) : profile_(profile) {
+    pref_registrar_.Init(profile_->GetPrefs());
+    pref_registrar_.Add(
+        "open.integrations.github.enabled",
+        base::BindRepeating(&LiveFoldersService::OnGitHubPrefChanged,
+                            base::Unretained(this)));
+    Load();
+  }
   ~LiveFoldersService() override = default;
 
   static LiveFoldersService& From(Profile* profile) {
@@ -414,6 +602,17 @@ class LiveFoldersService : public base::SupportsUserData::Data {
                            std::string name) {
     auto& spaces = WindowSpaces::From(window);
     base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+    if (name.empty()) {
+      if (type == "github:pull-requests")
+        name = "GitHub Pull Requests";
+      else if (type == "github:issues")
+        name = "GitHub Issues";
+    }
+    if (IsGitHubType(type)) {
+      auto* prefs = profile_->GetPrefs();
+      prefs->SetBoolean("open.integrations.github.enabled", true);
+      prefs->SetBoolean("open.integrations.github.prompted", true);
+    }
 
     std::string folder_id =
         spaces.CreateLiveFolder(window, spaces.active(), std::move(name));
@@ -608,8 +807,11 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     }
     const auto& error = it->second->last_error;
     if (error && *error == "github-no-auth") {
-      NavigateParams params(window, GURL("https://github.com/login"),
-                            ui::PAGE_TRANSITION_LINK);
+      GURL base_url(it->second->url);
+      GURL login_url = base_url.is_valid() && base_url.SchemeIsHTTPOrHTTPS()
+                           ? base_url.DeprecatedGetOriginAsURL().Resolve("/login")
+                           : GURL("https://github.com/login");
+      NavigateParams params(window, login_url, ui::PAGE_TRANSITION_LINK);
       params.disposition =
           ui::mojom::WindowOpenDisposition::kNewForegroundTab;
       Navigate(&params);
@@ -684,6 +886,17 @@ class LiveFoldersService : public base::SupportsUserData::Data {
   }
 
  private:
+  void OnGitHubPrefChanged() {
+    if (!profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
+      return;
+    }
+    for (const auto& [id, entry] : entries_) {
+      if (IsGitHubType(entry->type) && !entry->loader) {
+        RefreshFolder(id, base::DoNothing());
+      }
+    }
+  }
+
   void NotifyWindow(const std::string& folder_id) {
     if (auto* window = FindWindowForFolder(profile_, folder_id)) {
       auto& spaces = WindowSpaces::From(window);
@@ -718,10 +931,21 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       FailFetch(folder_id, "missing-space");
       return;
     }
+    if (IsGitHubType(entry->type) &&
+        !profile_->GetPrefs()->GetBoolean("open.integrations.github.enabled")) {
+      FinishFetch(folder_id, false);
+      return;
+    }
     GURL url(entry->url);
     if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
       FailFetch(folder_id, "invalid-feed-url");
       return;
+    }
+    if (IsGitHubType(entry->type) && !url.has_query()) {
+      const char* q = entry->type == "github:pull-requests"
+                          ? "is:open is:pr archived:false sort:updated-desc assignee:@me"
+                          : "is:open is:issue archived:false sort:updated-desc assignee:@me";
+      url = net::AppendQueryParameter(url, "q", q);
     }
 
     auto request = std::make_unique<network::ResourceRequest>();
@@ -730,6 +954,9 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     request->method = "GET";
     request->load_flags = net::LOAD_BYPASS_CACHE;
     request->credentials_mode = network::mojom::CredentialsMode::kInclude;
+    if (IsGitHubType(entry->type)) {
+      request->headers.SetHeader("Accept", "application/json,text/html");
+    }
 
     const uint64_t generation = ++entry->fetch_generation;
     auto* partition = profile_->GetStoragePartition(
@@ -818,10 +1045,53 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       return;
     }
     // The loader remains the in-flight marker through asynchronous parsing.
+    const int net_error = entry->loader->NetError();
     const auto* response = entry->loader->ResponseInfo();
-    if (entry->loader->NetError() != net::OK || !response ||
-        !response->headers || response->headers->response_code() != 200 ||
-        !body || !entry->loader->GetFinalURL().SchemeIsHTTPOrHTTPS()) {
+    if (net_error != net::OK || !response || !response->headers) {
+      FailFetch(folder_id,
+                IsOfflineNetError(net_error) ? "offline" : "failed-fetch");
+      return;
+    }
+    const int status = response->headers->response_code();
+    const GURL final_url = entry->loader->GetFinalURL();
+    if (IsGitHubType(entry->type)) {
+      if (status == 401 || status == 403 || status == 404 ||
+          final_url.path().starts_with("/login") ||
+          final_url.path().starts_with("/session")) {
+        FailFetch(folder_id, "github-no-auth");
+        return;
+      }
+      if (status != 200 || !body || !final_url.SchemeIsHTTPOrHTTPS()) {
+        FailFetch(folder_id, "failed-fetch");
+        return;
+      }
+      const auto& mime = response->mime_type;
+      std::string_view trimmed =
+          base::TrimWhitespaceASCII(*body, base::TRIM_LEADING);
+      if (mime == "application/json" || trimmed.starts_with("{")) {
+        auto parsed = base::JSONReader::Read(*body, base::JSON_PARSE_RFC);
+        std::vector<FeedItem> items;
+        if (!parsed.has_value() ||
+            !ParseGitHubJson(*parsed, final_url, entry->max_items, &items)) {
+          FailFetch(folder_id, "failed-fetch");
+          return;
+        }
+        ApplyFetchedItems(folder_id, items, FeedInfo());
+        return;
+      }
+      if (!mime.starts_with("text/html") && !mime.starts_with("text/plain")) {
+        FailFetch(folder_id, "failed-fetch");
+        return;
+      }
+      std::vector<FeedItem> items;
+      if (!ParseGitHubHtml(*body, final_url, entry->max_items, &items)) {
+        FailFetch(folder_id, "github-no-auth");
+        return;
+      }
+      ApplyFetchedItems(folder_id, items, FeedInfo());
+      return;
+    }
+    if (status != 200 || !body || !final_url.SchemeIsHTTPOrHTTPS()) {
       FailFetch(folder_id, "failed-fetch");
       return;
     }
@@ -856,7 +1126,17 @@ class LiveFoldersService : public base::SupportsUserData::Data {
       FailFetch(folder_id, "failed-fetch");
       return;
     }
+    ApplyFetchedItems(folder_id, items, feed_info);
+  }
 
+  void ApplyFetchedItems(const std::string& folder_id,
+                         const std::vector<FeedItem>& items,
+                         const FeedInfo& feed_info) {
+    auto it = entries_.find(folder_id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto* entry = it->second.get();
     auto* window = FindWindowForFolder(profile_, folder_id);
     if (!window) {
       FailFetch(folder_id, "missing-window");
@@ -872,7 +1152,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
     if (folder->name.empty() && !feed_info.title.empty()) {
       spaces.RenameFolder(window, folder_id, feed_info.title);
     }
-    if (entry->icon_url.empty()) {
+    if (entry->icon_url.empty() && !IsGitHubType(entry->type)) {
       GURL base_url(entry->url);
       GURL icon_candidate;
       if (!feed_info.icon_url.empty()) {
@@ -1124,6 +1404,7 @@ class LiveFoldersService : public base::SupportsUserData::Data {
   }
 
   raw_ptr<Profile> profile_;
+  PrefChangeRegistrar pref_registrar_;
   std::map<std::string, std::unique_ptr<LiveFolderEntry>> entries_;
   std::set<std::string> dismissed_items_;
   std::map<std::string, std::string> item_sublabels_;

@@ -505,6 +505,13 @@ class OpenTabData {
   ui::ScopedUnownedUserData<OpenTabData> registration_;
 };
 
+// First-visit integration offers, tracked once per service and Profile.
+// Always empty in Private (Off-The-Record) profiles.
+std::string PendingIntegrationOffer(Profile* profile);
+void RespondIntegrationOffer(Profile* profile,
+                             std::string_view service,
+                             bool accept);
+
 }  // namespace open_desktop
 
 #endif  // OPEN_TAB_DATA_H_

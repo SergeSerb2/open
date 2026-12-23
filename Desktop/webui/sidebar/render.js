@@ -223,12 +223,32 @@ function createFolder(id) {
 function liveFolderErrorTooltip(error) {
     switch (error) {
         case "github-no-auth":
-            return "Sign back in to GitHub.";
+            return "Sign in to GitHub";
+        case "offline":
+            return "Offline. Try again.";
         case "github-no-filter":
             return "No filter set, nothing will be fetched.";
         default:
             return "Failed to update. Try again.";
     }
+}
+function createLiveFolderStateRow(state, message, actionLabel) {
+    const box = el("div", "live-folder-state", { "data-state": state, role: "status" });
+    if (actionLabel && !message) {
+        const btn = el("button", "live-folder-state-action", { type: "button" });
+        btn.textContent = actionLabel;
+        box.append(btn);
+        return box;
+    }
+    const text = el("span", "live-folder-state-text");
+    text.textContent = message;
+    box.append(text);
+    if (actionLabel) {
+        const btn = el("button", "live-folder-state-action", { type: "button" });
+        btn.textContent = actionLabel;
+        box.append(btn);
+    }
+    return box;
 }
 function descendantTabs(items) {
     return items.flatMap(item => item.kind === "tab" ? [item] : descendantTabs(item.items));
@@ -376,6 +396,10 @@ const kNotices = {
     "importing": "Open is adding your imported tabs. You can change the sidebar when they are here.",
     "lost": "Your saved sidebar was damaged. Open kept the damaged file and started a new sidebar.",
 };
+const kIntegrationOffers = {
+    "google_calendar": "Show your next meeting here?",
+    "github": "Show your GitHub pull requests and issues here?",
+};
 export function mountSidebar(sidebar, actions) {
     sidebar.dataset["open"] = "sidebar";
     const pager = new SpacePager({
@@ -407,12 +431,21 @@ export function mountSidebar(sidebar, actions) {
     const notice = el("div", "store-notice", { role: "status" });
     const noticeText = el("span", "store-notice-text");
     notice.append(noticeText);
+    const offer = el("div", "integration-offer", { role: "region", "aria-label": "Integration offer" });
+    const offerText = el("span", "integration-offer-text");
+    const offerActions = el("div", "integration-offer-actions");
+    const offerAccept = el("button", "integration-offer-accept", { type: "button" });
+    offerAccept.textContent = "Turn On";
+    const offerDismiss = el("button", "integration-offer-dismiss", { type: "button" });
+    offerDismiss.textContent = "Not Now";
+    offerActions.append(offerAccept, offerDismiss);
+    offer.append(offerText, offerActions);
     const folderPreview = el("aside", "folder-preview", {
         role: "region",
         "aria-label": "Folder tabs",
         hidden: "",
     });
-    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, update, footer, downloadStatus, folderPreview);
+    sidebar.append(pager.themes, pager.element, mediaControls.element, notice, offer, update, footer, downloadStatus, folderPreview);
     const splitRows = new Map();
     const tabRows = new Map();
     const folderRows = new Map();
@@ -697,6 +730,10 @@ export function mountSidebar(sidebar, actions) {
                 }
                 return actions.unloadFolder(folderId);
             }
+            case "live-folder-state-action": {
+                const folderId = button.closest('[data-open="folder"]').dataset["id"];
+                return actions.retryLiveFolder?.(folderId);
+            }
             case "folder-label": {
                 hideFolderPreview();
                 return actions.toggleFolder(button.closest('[data-open="folder"]').dataset["id"]);
@@ -718,6 +755,14 @@ export function mountSidebar(sidebar, actions) {
             }
             case "update-ready": return actions.restartToUpdate?.();
             case "create-new": return actions.createNew();
+            case "integration-offer-accept":
+                if (current?.integrationOffer)
+                    actions.respondIntegrationOffer?.(current.integrationOffer, true);
+                return;
+            case "integration-offer-dismiss":
+                if (current?.integrationOffer)
+                    actions.respondIntegrationOffer?.(current.integrationOffer, false);
+                return;
         }
         if (tabId) {
             actions.activate(tabId, event.altKey);
@@ -886,7 +931,27 @@ export function mountSidebar(sidebar, actions) {
                 resetBtn.removeAttribute("title");
             }
             const items = data.collapsed ? revealed : data.items;
-            place(row.querySelector(':scope > [data-open="folder-items"]'), grouped(items, pinnedItem));
+            const children = grouped(items, pinnedItem);
+            if (live && !data.collapsed) {
+                if (live.error === "github-no-auth") {
+                    children.unshift(createLiveFolderStateRow("signed-out", "", "Sign in to GitHub"));
+                }
+                else if (live.error === "offline") {
+                    children.unshift(createLiveFolderStateRow("offline", "Offline", "Retry"));
+                }
+                else if (live.error && items.length === 0) {
+                    children.unshift(createLiveFolderStateRow("error", "Could not update", "Retry"));
+                }
+                else if (!live.loading && !live.error && live.lastFetchedMs > 0 && items.length === 0) {
+                    const emptyMsg = live.type === "github:pull-requests"
+                        ? "No open pull requests"
+                        : live.type === "github:issues"
+                            ? "No open issues"
+                            : "No items yet";
+                    children.push(createLiveFolderStateRow("empty", emptyMsg));
+                }
+            }
+            place(row.querySelector(':scope > [data-open="folder-items"]'), children);
             return row;
         };
         const pinnedItem = (item) => (item.kind === "tab" ? tabRow(item, "pinned") : folderRow(item));
@@ -997,6 +1062,12 @@ export function mountSidebar(sidebar, actions) {
         setAttr(sidebar, "aria-busy", String(!!model.loading));
         setText(noticeText, kNotices[model.notice ?? ""] ?? "");
         toggle(notice, "shown", !!noticeText.textContent);
+        const offerService = model.integrationOffer ?? "";
+        const offerCopy = kIntegrationOffers[offerService] ?? "";
+        setText(offerText, offerCopy);
+        setAttr(offer, "data-service", offerService);
+        toggle(offer, "shown", Boolean(offerCopy));
+        setTheme(offer, activePage.theme);
         setTheme(update, activePage.theme);
         toggle(update, "hidden", !model.update);
         toggle(update, "overdue", model.update === "overdue");

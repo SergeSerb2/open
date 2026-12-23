@@ -160,6 +160,17 @@ mojom::RowPtr MakeRow(BrowserWindowInterface* window, tabs::TabInterface* tab) {
     row->sublabel = live_folders::GetItemSublabel(window->GetProfile(),
                                                   *data.live_folder_item_id());
   }
+  if (!row->sublabel.has_value()) {
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window->GetUnownedUserDataHost());
+        delegate && delegate->IsDeveloperMode(contents)) {
+      std::string host(contents->GetLastCommittedURL().host());
+      if (base::StartsWith(host, "www.", base::CompareCase::INSENSITIVE_ASCII))
+        host.erase(0, 4);
+      if (!host.empty())
+        row->sublabel = std::move(host);
+    }
+  }
   if (data.Changed(tab)) {
     const auto& pin = *data.pinned_entry();
     const bool pin_favicon = !pin.favicon_url().is_empty();
@@ -320,6 +331,15 @@ class SidebarUI::Handler
     pref_registrar_.Add("open.tabs.show_newtab_vertical", on_pref);
     pref_registrar_.Add("open.view.show_newtab_button_top", on_pref);
     pref_registrar_.Add("open.tabs.rename_tabs", on_pref);
+    pref_registrar_.Add("open.integrations.enabled", on_pref);
+    pref_registrar_.Add("open.integrations.google_calendar.enabled", on_pref);
+    pref_registrar_.Add("open.integrations.google_calendar.prompted", on_pref);
+    pref_registrar_.Add("open.integrations.google_calendar.reminder_minutes",
+                        on_pref);
+    pref_registrar_.Add("open.integrations.github.enabled", on_pref);
+    pref_registrar_.Add("open.integrations.github.prompted", on_pref);
+    pref_registrar_.Add("open.developer_mode", on_pref);
+    pref_registrar_.Add("open.developer_mode_unlocked", on_pref);
     SendModel();
     // An edit waits for the complete sidebar, and the order of edits stays.
     if (Loading()) {
@@ -410,6 +430,7 @@ class SidebarUI::Handler
     if (auto* store = SidebarStore::For(window_->GetProfile());
         store && spaces().synced())
       model->notice = store->Notice();
+    model->integration_offer = PendingIntegrationOffer(window_->GetProfile());
     const auto update = updates::GetStatus();
     model->update_ready = update.ready;
     model->update_overdue = update.overdue;
@@ -443,6 +464,9 @@ class SidebarUI::Handler
     model->calendar_anchor = spaces().calendar_anchor;
     model->calendar_prompt =
         panel.FindBool("open").value() && !panel.FindBool("prompted").value();
+    model->calendar_reminder_minutes =
+        window_->GetProfile()->GetPrefs()->GetInteger(
+            "open.integrations.google_calendar.reminder_minutes");
     model->folders_available = !window_->GetProfile()->IsOffTheRecord();
     for (const auto& space : spaces().all()) {
       auto entry = mojom::Space::New(
@@ -652,6 +676,15 @@ class SidebarUI::Handler
          action == "enable"))
       CalendarPanel(window_.get(), action, tab);
   }
+  void RespondIntegrationOffer(const std::string& service,
+                               bool accept) override {
+    if (!window_)
+      return;
+    if (service == "google_calendar" || service == "github") {
+      open_desktop::RespondIntegrationOffer(window_->GetProfile(), service,
+                                            accept);
+    }
+  }
   // Fetch only the signed-in account and agenda for this exact anchor.
   // Never pass the account page or its credentials to the WebUI.
   struct Agenda {
@@ -688,6 +721,51 @@ class SidebarUI::Handler
     ActivateTab(tab);
     tab->GetContents()->GetController().LoadURL(
         url, content::Referrer(), ui::PAGE_TRANSITION_LINK, std::string());
+  }
+  void OpenMeeting(const std::string& id,
+                   const std::string& meeting_url) override {
+    auto* tab = EnabledAnchor(id);
+    GURL url(meeting_url);
+    if (!tab || spaces().calendar_anchor != id || !url.is_valid() ||
+        !url.SchemeIs("https") || url.has_username() || url.has_password())
+      return;
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+      delegate->OpenMeetingUrl(id, url);
+    }
+  }
+  void NotifyCalendarEvent(const std::string& id,
+                           const std::string& event_key,
+                           const std::string& title,
+                           const std::string& body,
+                           const std::string& event_id,
+                           const std::string& meeting_url) override {
+    auto* tab = EnabledAnchor(id);
+    if (!tab || event_key.empty() || title.empty())
+      return;
+    const int mins = window_->GetProfile()->GetPrefs()->GetInteger(
+        "open.integrations.google_calendar.reminder_minutes");
+    if (mins <= 0)
+      return;
+    if (!base::ContainsOnlyChars(
+            event_id,
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_="
+            "-")) {
+      return;
+    }
+    GURL parsed_meeting;
+    if (!meeting_url.empty()) {
+      GURL candidate(meeting_url);
+      if (candidate.is_valid() && candidate.SchemeIs("https") &&
+          !candidate.has_username() && !candidate.has_password()) {
+        parsed_meeting = std::move(candidate);
+      }
+    }
+    if (auto* delegate =
+            SidebarOverlayDelegate::Get(window_->GetUnownedUserDataHost())) {
+      delegate->NotifyCalendarEvent(id, event_key, title, body, event_id,
+                                    parsed_meeting);
+    }
   }
 
   void FetchAgenda(const std::string& id,
@@ -1299,12 +1377,19 @@ class SidebarUI::Handler
                         const std::string& url,
                         const std::string& name,
                         CreateLiveFolderCallback callback) override {
-    if (!window_ || window_->GetProfile()->IsOffTheRecord() || type != "rss" ||
-        Refuses()) {
+    const bool is_rss = type == "rss";
+    const bool is_github_pr = type == "github:pull-requests";
+    const bool is_github_issues = type == "github:issues";
+    if (!window_ || window_->GetProfile()->IsOffTheRecord() ||
+        (!is_rss && !is_github_pr && !is_github_issues) || Refuses()) {
       return std::move(callback).Run(std::nullopt);
     }
     std::string trimmed;
     base::TrimWhitespaceASCII(url, base::TRIM_ALL, &trimmed);
+    if (trimmed.empty() && !is_rss) {
+      trimmed = is_github_pr ? "https://github.com/pulls"
+                             : "https://github.com/issues/assigned";
+    }
     GURL parsed(trimmed);
     if (!parsed.is_valid() || !parsed.SchemeIsHTTPOrHTTPS()) {
       if (auto* delegate =
