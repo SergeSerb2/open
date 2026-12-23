@@ -114,6 +114,12 @@ class Control : public content::WebContentsObserver,
   // Refuses everything that waits in the tabs of this agent.
   static void RefuseAll(const std::string& agent);
 
+  // Attaches Control to a newly created or opened WebContents from a guarded
+  // opener so its requests are held from the first moment.
+  static void AttachOpened(content::WebContents* source,
+                           content::WebContents* opened);
+  static void AttachCreated(content::WebContents* contents);
+
   // False while the person has the tab.
   bool Take(Session& session);
   void Continue();

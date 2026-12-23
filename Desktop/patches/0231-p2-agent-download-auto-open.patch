@@ -1,0 +1,223 @@
+--- a/components/download/public/common/download_item_impl_delegate.h
++++ b/components/download/public/common/download_item_impl_delegate.h
+@@ -64,6 +64,11 @@
+   // Tests if a file type should be opened automatically.
+   virtual bool ShouldAutomaticallyOpenFile(const GURL& url,
+                                            const base::FilePath& path);
++
++  // Tests if a specific download should be opened automatically on completion.
++  virtual bool ShouldAutomaticallyOpenDownload(DownloadItemImpl* item,
++                                               const GURL& url,
++                                               const base::FilePath& path);
+ 
+   // Tests if a file type should be opened automatically by policy.
+   virtual bool ShouldAutomaticallyOpenFileByPolicy(const GURL& url,
+--- a/components/download/internal/common/download_item_impl_delegate.cc
++++ b/components/download/internal/common/download_item_impl_delegate.cc
+@@ -74,6 +74,13 @@
+   return false;
+ }
+ 
++bool DownloadItemImplDelegate::ShouldAutomaticallyOpenDownload(
++    DownloadItemImpl* item,
++    const GURL& url,
++    const base::FilePath& path) {
++  return ShouldAutomaticallyOpenFile(url, path);
++}
++
+ bool DownloadItemImplDelegate::ShouldAutomaticallyOpenFileByPolicy(
+     const GURL& url,
+     const base::FilePath& path) {
+--- a/components/download/internal/common/download_item_impl.cc
++++ b/components/download/internal/common/download_item_impl.cc
+@@ -1251,7 +1251,8 @@
+ }
+ 
+ bool DownloadItemImpl::ShouldOpenFileBasedOnExtension() {
+-  return delegate_->ShouldAutomaticallyOpenFile(GetURL(), GetTargetFilePath());
++  return delegate_->ShouldAutomaticallyOpenDownload(this, GetURL(),
++                                                    GetTargetFilePath());
+ }
+ 
+ bool DownloadItemImpl::ShouldOpenFileByPolicyBasedOnExtension() {
+--- a/content/public/browser/download_manager_delegate.h
++++ b/content/public/browser/download_manager_delegate.h
+@@ -116,6 +116,11 @@
+   virtual bool ShouldAutomaticallyOpenFile(const GURL& url,
+                                            const base::FilePath& path);
+ 
++  // Tests if a specific download should be opened automatically on completion.
++  virtual bool ShouldAutomaticallyOpenDownload(download::DownloadItem* item,
++                                               const GURL& url,
++                                               const base::FilePath& path);
++
+   // Tests if a file type should be opened automatically by policy. This
+   // should only be used if it matters if the file will auto-open by policy.
+   // Generally used to determine if we need to show UI indicating an active
+--- a/content/public/browser/download_manager_delegate.cc
++++ b/content/public/browser/download_manager_delegate.cc
+@@ -40,6 +40,13 @@
+   return false;
+ }
+ 
++bool DownloadManagerDelegate::ShouldAutomaticallyOpenDownload(
++    download::DownloadItem* item,
++    const GURL& url,
++    const base::FilePath& path) {
++  return ShouldAutomaticallyOpenFile(url, path);
++}
++
+ bool DownloadManagerDelegate::ShouldAutomaticallyOpenFileByPolicy(
+     const GURL& url,
+     const base::FilePath& path) {
+--- a/content/browser/download/download_manager_impl.h
++++ b/content/browser/download/download_manager_impl.h
+@@ -262,6 +262,9 @@
+                               base::OnceClosure complete_callback) override;
+   bool ShouldAutomaticallyOpenFile(const GURL& url,
+                                    const base::FilePath& path) override;
++  bool ShouldAutomaticallyOpenDownload(download::DownloadItemImpl* item,
++                                       const GURL& url,
++                                       const base::FilePath& path) override;
+   bool ShouldAutomaticallyOpenFileByPolicy(const GURL& url,
+                                            const base::FilePath& path) override;
+   bool ShouldOpenDownload(download::DownloadItemImpl* item,
+--- a/content/browser/download/download_manager_impl.cc
++++ b/content/browser/download/download_manager_impl.cc
+@@ -694,6 +694,16 @@
+   return delegate_->ShouldAutomaticallyOpenFile(url, path);
+ }
+ 
++bool DownloadManagerImpl::ShouldAutomaticallyOpenDownload(
++    download::DownloadItemImpl* item,
++    const GURL& url,
++    const base::FilePath& path) {
++  if (!delegate_) {
++    return false;
++  }
++  return delegate_->ShouldAutomaticallyOpenDownload(item, url, path);
++}
++
+ bool DownloadManagerImpl::ShouldAutomaticallyOpenFileByPolicy(
+     const GURL& url,
+     const base::FilePath& path) {
+--- a/chrome/browser/download/chrome_download_manager_delegate.h
++++ b/chrome/browser/download/chrome_download_manager_delegate.h
+@@ -124,6 +124,9 @@
+       download::DownloadTargetCallback* callback) override;
+   bool ShouldAutomaticallyOpenFile(const GURL& url,
+                                    const base::FilePath& path) override;
++  bool ShouldAutomaticallyOpenDownload(download::DownloadItem* item,
++                                       const GURL& url,
++                                       const base::FilePath& path) override;
+   bool ShouldAutomaticallyOpenFileByPolicy(const GURL& url,
+                                            const base::FilePath& path) override;
+   bool ShouldCompleteDownload(download::DownloadItem* item,
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/download/chrome_download_manager_delegate.h"
++#include "open/agents/agents.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -26,6 +27,7 @@
+ #include "base/rand_util.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/supports_user_data.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/task_runner.h"
+@@ -877,9 +879,28 @@
+   }
+ }
+ 
++namespace {
++
++int kAgentDownloadKey = 0;
++
++struct AgentDownloadData : public base::SupportsUserData::Data {};
++
++bool IsAgentDownload(download::DownloadItem* item) {
++  return item && (item->GetUserData(&kAgentDownloadKey) != nullptr ||
++                  open_desktop::agents::Controls(
++                      content::DownloadItemUtils::GetWebContents(item)));
++}
++
++}  // namespace
++
+ bool ChromeDownloadManagerDelegate::DetermineDownloadTarget(
+     DownloadItem* download,
+     download::DownloadTargetCallback* callback) {
++  if (open_desktop::agents::Controls(
++          content::DownloadItemUtils::GetWebContents(download))) {
++    download->SetUserData(&kAgentDownloadKey,
++                          std::make_unique<AgentDownloadData>());
++  }
+   if (download->GetTargetFilePath().empty() &&
+       download->GetMimeType() == pdf::kPDFMimeType &&
+       !download->HasUserGesture()) {
+@@ -965,6 +986,17 @@
+   return should_open;
+ }
+ 
++bool ChromeDownloadManagerDelegate::ShouldAutomaticallyOpenDownload(
++    download::DownloadItem* item,
++    const GURL& url,
++    const base::FilePath& path) {
++  // A download started by an agent must never auto-open an external app.
++  if (IsAgentDownload(item)) {
++    return false;
++  }
++  return ShouldAutomaticallyOpenFile(url, path);
++}
++
+ bool ChromeDownloadManagerDelegate::ShouldAutomaticallyOpenFileByPolicy(
+     const GURL& url,
+     const base::FilePath& path) {
+@@ -1209,6 +1241,10 @@
+ bool ChromeDownloadManagerDelegate::ShouldOpenDownload(
+     DownloadItem* item,
+     content::DownloadOpenDelayedCallback callback) {
++  if (IsAgentDownload(item)) {
++    return true;
++  }
++
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   if (extensions::util::IsExtensionDownload(*item) &&
+       !extensions::WebstoreInstaller::GetAssociatedApproval(*item) &&
+--- a/chrome/browser/download/download_target_determiner.cc
++++ b/chrome/browser/download/download_target_determiner.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/download/download_target_determiner.h"
++#include "open/agents/agents.h"
+ 
+ #include <optional>
+ #include <string>
+@@ -1295,7 +1296,9 @@
+ #endif
+ 
+   // Don't prompt for file types that are marked for opening automatically.
+-  if (download_prefs_->IsAutoOpenEnabled(download_->GetURL(), filename))
++  if (!open_desktop::agents::Controls(
++          content::DownloadItemUtils::GetWebContents(download_)) &&
++      download_prefs_->IsAutoOpenEnabled(download_->GetURL(), filename))
+     return DownloadConfirmationReason::NONE;
+ 
+   // For everything else, prompting is controlled by the PromptForDownload pref.
+@@ -1393,7 +1396,9 @@
+   }
+ 
+   // Anything the user has marked auto-open is OK if it's user-initiated.
+-  if (download_prefs_->IsAutoOpenEnabled(download_->GetURL(),
++  if (!open_desktop::agents::Controls(
++          content::DownloadItemUtils::GetWebContents(download_)) &&
++      download_prefs_->IsAutoOpenEnabled(download_->GetURL(),
+                                          file_display_name) &&
+       download_->HasUserGesture()) {
+     return DownloadFileType::NOT_DANGEROUS;

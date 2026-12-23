@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <deque>
 #include <memory>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -232,6 +233,14 @@ std::optional<base::AutoReset<std::string>> KeepNewTab(NavigateParams& params) {
       .SetInsertionSpace(OpenTabData::From(tab).space());
 }
 
+void AttachCreated(content::WebContents* contents) {
+  Control::AttachCreated(contents);
+}
+
+void AttachOpened(content::WebContents* source, content::WebContents* opened) {
+  Control::AttachOpened(source, opened);
+}
+
 bool HasActors(content::BrowserContext* context) {
   auto* profile = Profile::FromBrowserContext(context);
   auto* service = Service::instance();
@@ -268,15 +277,22 @@ bool WorksOn(tabs::TabInterface* tab) {
 
 void Stop(Profile* profile, const std::string& space) {
   auto* service = Service::instance();
+  if (!service) {
+    return;
+  }
+  std::set<std::string> ids;
   for (Session* session : service->All(In(profile, space))) {
+    ids.insert(session->id());
+  }
+  for (const std::string& id : ids) {
     // The next connection asks the person again.
-    if (auto entry = Load(profile, session->id())) {
+    if (auto entry = Load(profile, id)) {
       entry->ask = true;
       Save(profile, *entry);
     }
-    // What the page still wants to send does not leave.
-    Control::RefuseAll(session->id());
-    session->End();
+    // Ends every connection of this agent, also in other Spaces, and refuses
+    // everything that waits in its tabs.
+    service->End(profile, id);
   }
 }
 

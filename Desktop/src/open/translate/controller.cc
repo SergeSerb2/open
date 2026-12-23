@@ -13,6 +13,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "open/agents/agents.h"
 #include "open/translate/config.h"
 #include "open/translate/prefs.h"
 #include "url/gurl.h"
@@ -340,7 +341,11 @@ void TranslateController::OnLanguageDetermined(
     return;
   }
 
-  if (HasAlwaysLanguage(profile, lang)) {
+  // Automatic translation stays off in a tab controlled by an agent so the
+  // agent and approval prompts read the page's own words. Manual translation
+  // started by the person still works.
+  if (HasAlwaysLanguage(profile, lang) &&
+      !open_desktop::agents::Controls(web_contents())) {
     if (doc_state->always_auto_started) {
       return;
     }

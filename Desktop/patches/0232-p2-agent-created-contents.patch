@@ -1,0 +1,29 @@
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -18,6 +18,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "open/agents/agents.h"
+ #include "open/agents/guard.h"
+ #include "base/base_switches.h"
+ #include "base/byte_size.h"
+@@ -9186,6 +9187,7 @@
+   // WebContentsObservers goes through the separate function, to ensure that the
+   // (rare) additions of universal helpers are code reviewed by separate OWNERS.
+   AttachUniversalWebContentsObservers(web_contents);
++  open_desktop::agents::AttachCreated(web_contents);
+ }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -1206,6 +1206,8 @@
+               params->source_contents));
+         }
+         contents_to_navigate_or_insert = tab_to_insert->GetContents();
++        open_desktop::agents::AttachOpened(params->source_contents,
++                                           contents_to_navigate_or_insert);
+ 
+         apps::SetAppIdForWebContents(params->browser->GetProfile(),
+                                      contents_to_navigate_or_insert,

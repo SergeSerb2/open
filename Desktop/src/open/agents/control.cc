@@ -11,8 +11,10 @@
 #include "base/strings/utf_string_conversions.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/url_formatter/elide_url.h"
+#include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -76,6 +78,18 @@ Control::Control(content::WebContents* contents)
     : content::WebContentsObserver(contents),
       content::WebContentsUserData<Control>(*contents) {
   Controls().push_back(this);
+  // Documents loaded before Control started have no HoldingFactory. Evict
+  // cached back/forward entries, cancel prerenders, and keep every existing
+  // document in this tab out of the back/forward cache.
+  contents->GetController().GetBackForwardCache().Flush();
+  contents->CancelAllPrerendering();
+  contents->ForEachRenderFrameHost([](content::RenderFrameHost* frame) {
+    content::BackForwardCache::DisableForRenderFrameHost(
+        frame,
+        content::BackForwardCache::DisabledReason(
+            content::BackForwardCache::DisabledSource::kEmbedder, 0,
+            "OpenAgentControl", "", "masked"));
+  });
 }
 
 Control::~Control() {
@@ -130,6 +144,36 @@ void Control::RefuseAll(const std::string& agent) {
       control->Refuse("stopped");  // Runs no code of others. See Drop().
     }
   }
+}
+
+void Control::AttachOpened(content::WebContents* source,
+                           content::WebContents* opened) {
+  if (!source || !opened || source == opened) {
+    return;
+  }
+  auto* control = FromWebContents(source);
+  if (!control || !control->held()) {
+    return;
+  }
+  auto& child = For(opened);
+  if (!child.paused()) {
+    child.holder_ = Holder::kAgent;
+    child.action_ = control->action_;
+  }
+}
+
+void Control::AttachCreated(content::WebContents* contents) {
+  if (!contents) {
+    return;
+  }
+  content::WebContents* opener =
+      contents->GetFirstWebContentsInLiveOriginalOpenerChain();
+  if (!opener) {
+    if (auto* rfh = contents->GetOpener()) {
+      opener = content::WebContents::FromRenderFrameHost(rfh);
+    }
+  }
+  AttachOpened(opener, contents);
 }
 
 bool Control::Take(Session& session) {
@@ -514,11 +558,7 @@ void Control::DidOpenRequestedURL(content::WebContents* new_contents,
                                   ui::PageTransition,
                                   bool,
                                   bool) {
-  if (held()) {
-    auto& opened = For(new_contents);
-    opened.holder_ = Holder::kAgent;
-    opened.action_ = action_;
-  }
+  AttachOpened(web_contents(), new_contents);
 }
 
 // --- Text ---
