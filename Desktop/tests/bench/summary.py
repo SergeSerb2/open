@@ -50,7 +50,8 @@ def summarize(folder):
         values = [s[key] for s in states]
         print(key, min(values), "to", max(values))
     kept = [r for r in all_rows if r["round"] not in excluded]
-    conditions = {(r["model"], r["os_build"], r["before"]["power"], r.get("commit"), tuple(r.get("display", [])),
+    conditions = {(r["model"], r["os_build"], r["before"]["power"], r.get("commit"),
+                   tuple(r.get("os_display", r.get("display", []))),
                    r.get("displayed_score", "").partition("@")[2]) for r in kept}
     if len(conditions) > 1:
         raise ValueError("Incompatible machine, power or suite conditions")

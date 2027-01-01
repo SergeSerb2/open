@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from apps import BASE, INSTALLED, PINS, bundle, verify
+from apps import BASE, INSTALLED, PINS, bundle, signature_digest, verify
 from fixtures import SUITES, prepare
 
 METRICS = ("cold", "warm", "navigation", "control", "memory1", "memory10", "memory30",
@@ -79,13 +79,16 @@ def attempt(job, path, locked, *, warmup=None):
         sample.update(app=str(app), version=meta["CFBundleShortVersionString"],
                       build=meta["CFBundleVersion"], executable=meta["CFBundleExecutable"],
                       macOS=platform.mac_ver()[0], os_build=mac.output("sw_vers", "-buildVersion"),
-                      model=mac.output("sysctl", "-n", "hw.model"))
+                      model=mac.output("sysctl", "-n", "hw.model"), os_display=mac.display())
         if warmup is not None and (warmup["status"] != "READY" or any(
                 sample[key] != warmup[key] for key in ("app", "browser", "version", "build"))):
             raise RuntimeError("Browser differs from the uncounted launch")
+        if warmup is not None and job["browser"] in PINS:
+            if signature_digest(app) != warmup.get("signature_sha256"):
+                raise RuntimeError("App signature changed since warmup")
         if not sample["invalid"]:
             from measure import measure, qualify
-            if job["browser"] in PINS:
+            if job["browser"] in PINS and warmup is None:
                 verify(app)
             time.sleep(10)
             if qualify(sample, "second_preflight"):

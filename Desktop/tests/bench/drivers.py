@@ -15,6 +15,9 @@ ZEN_PREFS = {
     "browser.startup.homepage_override.mstone": "ignore",
     "browser.aboutwelcome.enabled": False,
     "remote.prefs.recommended": False,
+    "app.update.auto": False,
+    "app.update.background.enabled": False,
+    "app.update.checkInstallTime": False,
 }
 
 
@@ -54,10 +57,17 @@ def configure(browser, profile, url, hidden, app):
                 "--width", str(SIZE[0]), "--height", str(SIZE[1]), url]
     else:
         (profile / "DevToolsActivePort").unlink(missing_ok=True)
-        if hidden and browser == "open":
-            prefs = {"open": {"compact": True}}
-            (profile / "Default").mkdir()
-            (profile / "Default/Preferences").write_text(json.dumps(prefs))
+        if browser == "open":
+            # Like Zen, Open routes external/CLI URLs to a Little window by default.
+            # Set its own main-window routing pref so all browsers launch a main window.
+            open_prefs = {"space_routing": {"default_external": "most-recent-space", "rules": []}}
+            if hidden:
+                open_prefs["compact"] = True
+            prefs = {"open": open_prefs}
+            pref_file = profile / "Default/Preferences"
+            if not pref_file.exists():
+                pref_file.parent.mkdir(parents=True, exist_ok=True)
+                pref_file.write_text(json.dumps(prefs))
         args = [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
                 "--use-mock-keychain", "--remote-debugging-port=0", "--window-position=0,33",
                 f"--window-size={SIZE[0]},{SIZE[1]}", url]
@@ -133,6 +143,13 @@ class Chromium:
     def count(self):
         return len(self.tabs())
 
+    def clear_priming(self):
+        # Close the priming tab before Browser.close so browsers that default to
+        # restoring the last session (Open, Brave, Vivaldi) do not reopen the
+        # dead priming URL alongside the warm-start fixture.
+        self.call("Target.closeTarget", targetId=self.target)
+        time.sleep(0.3)
+
     def close(self):
         self.call("Browser.close")
         self.browser.close()
@@ -170,6 +187,9 @@ class Zen:
 
     def count(self):
         return len(set(self.client.window_handles) - self.own)
+
+    def clear_priming(self):
+        pass
 
     def close(self):
         # The high-level quit() requires a mozrunner-owned process.

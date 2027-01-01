@@ -44,7 +44,7 @@ def start_browser(app, args, binary, profile, old):
                     if owner not in old:
                         seen.setdefault(owner, (timestamp, bounds))
                 ready.set()
-                stop.wait(.005)
+                stop.wait(.002)
         except Exception as error:
             failed.append(error)
             ready.set()
@@ -102,10 +102,14 @@ def launch(app, profile, site, sample, startup):
             if (initial["Width"], initial["Height"]) != SIZE:
                 raise RuntimeError("First window did not match requested dimensions")
             check_window(pid)
-            if painted < first:
-                raise RuntimeError("Missed first window before paint")
-            sample["values"] = dict(window_ms=1000 * (first - start),
-                                    paint_ms=1000 * (painted - start))
+            # Chromium on macOS (kAlphaInsteadOfCATransaction) holds NSWindow alpha=0
+            # until the first composited frame arrives, so the renderer's 2x rAF POST
+            # can legitimately arrive slightly before WindowServer reports alpha > 0.
+            # Record both milestones and visible_paint_ms = max(window_ms, paint_ms).
+            window_ms = 1000 * (first - start)
+            paint_ms = 1000 * (painted - start)
+            sample["values"] = dict(window_ms=window_ms, paint_ms=paint_ms,
+                                    visible_paint_ms=max(window_ms, paint_ms))
         if "marionette.port" in prefs:
             port = prefs["marionette.port"]
             # Never start a session on somebody else's port.
@@ -227,8 +231,8 @@ def measure(app, sample, suites):
     with tempfile.TemporaryDirectory(prefix="open-bench-") as tmp:
         profile = Path(tmp)
         if metric == "warm":
-            with Site() as priming, launch(app, profile, priming, sample, False):
-                pass
+            with Site() as priming, launch(app, profile, priming, sample, False) as (driver, _):
+                driver.clear_priming()
             sample["priming"] = sample.pop("settings")
             time.sleep(2)
         existing = {row[2] for row in mac.processes().values()}

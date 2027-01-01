@@ -47,27 +47,37 @@ Use a private copy of these files in `night/` under the benchmark directory.
 Use the Python environment and `BENCH_HEAVY` above. Check the queue first.
 
 ```sh
-python night/night.py runs/dry-02 --browsers open,chrome,vivaldi,floorp --dry-run
-python night/night.py runs/night-20261222 --browsers open,chrome,zen,helium,brave,vivaldi,floorp
-cat runs/night-20261222/status.json
-tail -1 runs/night-20261222/waiting.jsonl
+python night/night.py runs/dry-02 --browsers open,chrome,vivaldi,floorp --open-app /path/to/Chromium.app --dry-run
+python night/night.py runs/night-20270101 --browsers open,chrome,zen,helium,brave,vivaldi,floorp --open-app /path/to/Chromium.app
+cat runs/night-20270101/status.json
+tail -1 runs/night-20270101/waiting.jsonl
 # To stop only this run
-touch runs/night-20261222/STOP
+touch runs/night-20270101/STOP
 ```
 
-Choose unused paths for new runs. A dry run stays in the foreground for one
-cycle. A busy cycle writes `rejected.json` before any launch. The regular
-command detaches from SSH, keeps the M1 awake with a PID-bound caffeinate
-assertion and stops at 07:00 Mac time or after five rounds of each metric.
-Each eligible app gets a disposable, uncounted launch. The first counted
-attempt waits for ten minutes without competing tickets or screen jobs.
-At 23:30 that extra grace period ends. Occupied locks and machine limits
-always take priority. Each ticket uses nonblocking screen acquisition.
+Choose unused paths for new runs. Pass `--open-app` (or set `BENCH_OPEN_APP`)
+to point at the Open Desktop bundle under test; `night.json` records it for every
+worker. A dry run stays in the foreground for one cycle. A busy cycle writes
+`rejected.json` before any launch. The regular command detaches from SSH, keeps
+the M1 awake with a PID-bound caffeinate assertion and stops at 07:00 Mac time
+(or `--until HH:MM`) or after five rounds of each metric.
+`control` runs on one reference browser (`chrome` when present, 15 samples) to
+verify machine stability and the 200 ms clock calibration before running
+interleaved rounds for all browsers in priority order: `cold`, `warm`,
+`navigation`, `memory1`, `memory10`, `cpu`, `area`, `hidden`, `disk`,
+`memory30`, `speedometer`, `jetstream`, `motionmark`. Each eligible app gets a
+disposable, uncounted warmup launch. The first counted attempt waits for ten
+minutes without competing tickets or screen jobs. At 23:30 that extra grace
+period ends. Occupied locks and machine limits always take priority. Each
+ticket uses nonblocking screen acquisition.
 
 The wait log records short kernel names and CPU percentages each minute.
 Scanners (syspolicyd, corespotlightd and XProtect) must total less than
-1% CPU at preflight and launch. Signature checks precede the ten-second
-quiet interval. Never edit the live copy during a run.
+1% CPU at preflight and launch. Full `codesign --verify --deep` and `spctl`
+signature checks run once per app at warmup, and each subsequent counted sample
+checks the SHA-256 digest of `Contents/Info.plist` and
+`Contents/_CodeSignature/CodeResources` so `spctl` does not repeatedly wake
+`syspolicyd`. Never edit the live copy during a run.
 
 Inspect `warmup-*.json` and `runner.log` for setup failures. Each metric
 has a shuffled plan and immutable `attempt-*.json` files. Environmental
@@ -97,10 +107,15 @@ does not disqualify subsequent measurements with verified resized windows.
   differed by 0 and 98,304 respectively across successive snapshots.
   These probes under load are coverage checks only.
 
-Zen 1.27 opens a link that comes from outside in a small window of its own. The
-harness sets Zen's own setting for the main window, so that every browser does
-the same work, and records it with the other settings of the sample. It also
-switches off Zen's toolbar for developers, which only local addresses get.
+Zen 1.27 and Open Desktop both route an external or command-line URL to a small
+window of its own by default (Open's `open.space_routing` was adapted from
+Zen's `ZenSpaceRoutingManager.sys.mjs`). The harness sets each browser's own
+main-window routing preference (`most-recent-space`) so every browser launches
+its main window and does the same work, and records it with the other settings
+of the sample. It also switches off Zen's toolbar for developers, which only
+local addresses get. During `warm` priming, Chromium browsers close the priming tab before
+`Browser.close` so session-restoring browsers (Open, Brave, Vivaldi) do not
+reopen the dead priming URL alongside the warm-start fixture.
 
 ## What a sample means
 
@@ -117,12 +132,20 @@ switches off Zen's toolbar for developers, which only local addresses get.
 | `area`, `hidden` | Inner width, height and area in CSS pixels. Open and Zen use their Compact Mode startup preference for hidden and must gain width against a separate default launch. Stock Chrome starts without a visible side panel. |
 
 Launch time starts just before invoking LaunchServices with `open -n`. Poll
-CGWindowList on a separate thread from before dispatch, waiting 5 ms between
+CGWindowList on a separate thread from before dispatch, waiting 2 ms between
 observations. Keep the first layer-zero, nontransparent window for the new
 PID with the exact binary and unique profile argument. The page endpoint is
 receipt of a POST after two requestAnimationFrame callbacks. This gives one
 paint opportunity and includes loopback delivery. It cannot prove physical
-scanout. Never label a fresh-profile start as an empty OS cache.
+scanout. On macOS, Chromium (`kAlphaInsteadOfCATransaction`) keeps `NSWindow`
+at `alphaValue = 0` until the first composited frame arrives, so the renderer
+POST can arrive slightly before `kCGWindowAlpha > 0`. The harness records
+`window_ms`, `paint_ms` and `visible_paint_ms = max(window_ms, paint_ms)` for
+every browser. Never label a fresh-profile start as an empty OS cache.
+
+Hardware display geometry is read from CoreGraphics (`os_display`) and verified
+identically across browsers in `summary.py`, because privacy features such as
+Brave's fingerprinting protection spoof JavaScript `window.screen`.
 
 CDP and Marionette set geometry and manage tabs. The idle fixtures have the
 same origin and contents in every browser. No Open socket, extensions,

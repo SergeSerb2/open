@@ -1,6 +1,7 @@
 """Stage pinned vendor downloads in brand-new private directories."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +10,13 @@ BASE = Path.home() / "Developer/open-desktop-bench"
 PINS = json.loads(Path(__file__).with_name("downloads.json").read_text())
 OPEN = Path.home() / "Developer/open-desktop-builds/68a72401a657-1797987857003546016/src/out/Open/Chromium.app"
 INSTALLED = {"open": OPEN, "chrome": Path("/Applications/Google Chrome.app")}
+
+
+def signature_digest(app):
+    digest = hashlib.sha256()
+    for rel in ("Contents/Info.plist", "Contents/_CodeSignature/CodeResources"):
+        digest.update((app / rel).read_bytes())
+    return digest.hexdigest()
 
 
 def verify(app):
@@ -20,6 +28,8 @@ def verify(app):
 
 
 def bundle(browser):
+    if browser == "open" and os.environ.get("BENCH_OPEN_APP"):
+        return Path(os.environ["BENCH_OPEN_APP"]).expanduser().resolve(strict=True)
     if browser in INSTALLED:
         return INSTALLED[browser]
     folder = BASE / "apps" / browser

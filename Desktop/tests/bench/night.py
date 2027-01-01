@@ -13,10 +13,15 @@ import time
 from types import SimpleNamespace
 
 import bench
-from apps import bundle, PINS, verify
+from apps import bundle, PINS, signature_digest, verify
 
-ORDER = ("control", "cold", "warm", "navigation", "memory1", "memory10",
-         "memory30", "cpu", "speedometer", "jetstream", "motionmark")
+ORDER = (
+    "control", "cold", "warm", "navigation",
+    "memory1", "memory10", "cpu",
+    "area", "hidden", "disk",
+    "memory30", "speedometer", "jetstream", "motionmark",
+)
+HIDDEN_BROWSERS = ("chrome", "open", "zen")
 BROWSERS = ("open", "chrome", "zen", "helium", "ardia", "brave", "vivaldi", "floorp")
 SCRIPT = Path(__file__).resolve()
 
@@ -25,12 +30,14 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def bounds():
+def bounds(until_hm="07:00", priority_wait=True):
+    hour, minute = (int(part) for part in until_hm.split(":"))
     now = dt.datetime.now()
-    end = now.replace(hour=7, minute=0, second=0, microsecond=0)
+    end = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if now >= end:
         end += dt.timedelta(days=1)
-    return (end - dt.timedelta(hours=7, minutes=30)).timestamp(), end.timestamp()
+    priority = (end - dt.timedelta(hours=7, minutes=30)).timestamp() if priority_wait else 0.0
+    return priority, end.timestamp()
 
 
 def busy():
@@ -55,6 +62,7 @@ def warm(browser, path):
         app = bundle(browser)
         if browser in PINS:
             verify(app)
+            sample["signature_sha256"] = signature_digest(app)
         meta = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         sample.update(app=str(app), version=meta["CFBundleShortVersionString"],
                       build=meta["CFBundleVersion"], executable=meta["CFBundleExecutable"])
@@ -77,6 +85,8 @@ def worker(root, metric, index, path):
     config = read(root / "night.json")
     if config["code"] != bench.code_id():
         raise SystemExit("Harness changed")
+    if config.get("open_app"):
+        os.environ["BENCH_OPEN_APP"] = config["open_app"]
 
     def check_stop(*_):
         if time.time() >= config["until"] or (root / "STOP").exists():
@@ -130,6 +140,7 @@ class Night:
 
     def wait(self, warmup):
         import mac
+        waited = False
         while not self.done():
             state = mac.conditions()
             users = mac.cpu_users()
@@ -148,7 +159,14 @@ class Night:
                         and (self.free_since is None or now - self.free_since < 600)):
                     reasons.append("evening lanes have priority")
             if not reasons:
+                if waited and not warmup and not self.config["dry"]:
+                    # Confirm quietness holds for 5 s after a wait so we do not grab
+                    # an exclusive lock during a 1-second dip below load1 3.5.
+                    time.sleep(max(0, min(5, self.config["until"] - time.time())))
+                    waited = False
+                    continue
                 return True
+            waited = True
             self.log(reasons, users, state)
             if self.config["dry"]:
                 self.status.update(invalid=1, reasons=reasons, last="rejected.json")
@@ -218,10 +236,19 @@ class Night:
             if result["status"] != "READY":
                 excluded[name] = result["error"]
             self.report("warmup complete")
-        for metric in ORDER:
+        metrics = self.config.get("metrics") or list(ORDER)
+        for metric in metrics:
             active = [name for name in names if name not in excluded]
             if not active:
                 raise RuntimeError("No eligible browsers")
+            if metric == "control":
+                # One reference browser x 3 arms x 5 rounds = 15 samples proves machine
+                # stability and clock calibration without burning hours on all 7 apps.
+                active = ["chrome"] if "chrome" in active else [active[0]]
+            elif metric == "hidden":
+                active = [name for name in active if name in HIDDEN_BROWSERS]
+                if not active:
+                    continue
             folder = self.root / metric
             folder.mkdir()
             plan = bench.schedule(SimpleNamespace(browsers=",".join(active), metric=metric,
@@ -244,9 +271,7 @@ class Night:
                     self.status["valid" if valid else "invalid"] += 1
                     self.status["last"] = str(raw.relative_to(self.root))
                     if "error" in result:
-                        if metric in ("cold", "warm") and (
-                                "First window did not match" in result["error"] or
-                                "Missed first window" in result["error"]):
+                        if metric in ("cold", "warm") and "First window did not match" in result["error"]:
                             self.status.setdefault("startup_errors", {})[browser] = result["error"]
                         else:
                             excluded[browser] = result["error"]
@@ -268,17 +293,31 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--browsers", required=True)
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--metrics", help="comma-separated subset of ORDER")
+    parser.add_argument("--open-app", type=Path, help="path to Open Desktop .app bundle")
+    parser.add_argument("--until", default="07:00", help="HH:MM stop time (default 07:00)")
+    parser.add_argument("--no-priority-wait", action="store_true",
+                        help="skip the 10-minute evening grace period before 23:30")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     names = args.browsers.split(",")
     if args.rounds < 5 or len(names) != len(set(names)) or set(names) - set(BROWSERS):
         parser.error("Need distinct supported browsers and at least five rounds")
+    metrics = args.metrics.split(",") if args.metrics else list(ORDER)
+    if len(metrics) != len(set(metrics)) or set(metrics) - set(ORDER):
+        parser.error(f"Metrics must be distinct entries from {','.join(ORDER)}")
+    open_app = None
+    if args.open_app:
+        open_app = str(args.open_app.expanduser().resolve(strict=True))
+    elif os.environ.get("BENCH_OPEN_APP"):
+        open_app = str(Path(os.environ["BENCH_OPEN_APP"]).expanduser().resolve(strict=True))
     heavy = Path(os.environ["BENCH_HEAVY"]).expanduser().resolve(strict=True)
     root = args.out.resolve()
     root.mkdir(parents=True, exist_ok=False)
-    priority, until = bounds()
-    bench.write(root / "night.json", dict(code=bench.code_id(), browsers=names, rounds=args.rounds,
-                dry=args.dry_run, heavy=str(heavy), priority_until=priority, until=until))
+    priority, until = bounds(args.until, priority_wait=not args.no_priority_wait)
+    bench.write(root / "night.json", dict(code=bench.code_id(), browsers=names, metrics=metrics,
+                rounds=args.rounds, dry=args.dry_run, heavy=str(heavy), open_app=open_app,
+                priority_until=priority, until=until))
     if args.dry_run:
         run(root)
     else:

@@ -26,10 +26,31 @@ selector = bind(objc, "sel_registerName", ptr, c.c_char_p)
 send = bind(objc, "objc_msgSend", c.c_long, ptr, ptr)
 info = send(get_class(b"NSProcessInfo"), selector(b"processInfo"))
 copy_windows = bind(cg, "CGWindowListCopyWindowInfo", ptr, c.c_uint, c.c_uint)
+main_display = bind(cg, "CGMainDisplayID", c.c_uint32)
+copy_mode = bind(cg, "CGDisplayCopyDisplayMode", ptr, c.c_uint32)
+mode_width = bind(cg, "CGDisplayModeGetWidth", c.c_size_t, ptr)
+mode_height = bind(cg, "CGDisplayModeGetHeight", c.c_size_t, ptr)
+mode_pixel_width = bind(cg, "CGDisplayModeGetPixelWidth", c.c_size_t, ptr)
+mode_refresh = bind(cg, "CGDisplayModeGetRefreshRate", c.c_double, ptr)
+release_mode = bind(cg, "CGDisplayModeRelease", None, ptr)
 serialize = bind(cf, "CFPropertyListCreateData", ptr, ptr, ptr, c.c_long, c.c_ulong, ptr)
 data_bytes = bind(cf, "CFDataGetBytePtr", ptr, ptr)
 length = bind(cf, "CFDataGetLength", c.c_long, ptr)
 release = bind(cf, "CFRelease", None, ptr)
+
+
+def display():
+    mode = copy_mode(main_display())
+    if not mode:
+        raise RuntimeError("No main display mode")
+    try:
+        width = int(mode_width(mode))
+        height = int(mode_height(mode))
+        scale = round(mode_pixel_width(mode) / width, 2) if width else 0
+        refresh = round(mode_refresh(mode), 2)
+        return [width, height, scale, refresh]
+    finally:
+        release_mode(mode)
 
 
 def windows():
