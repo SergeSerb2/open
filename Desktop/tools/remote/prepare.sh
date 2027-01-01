@@ -55,7 +55,12 @@ patch_paths() {
 # A removed patch can leave edits behind outside src/open. Include the
 # previous patch set in the restore, even after an interrupted copy.
 if [[ ! -f climb/patch-paths ]]; then
-  patch_paths climb/*/Desktop/patches/[0-9]*-p2-*.patch > climb/patch-paths.tmp
+  {
+    patch_paths climb/*/Desktop/patches/[0-9]*-p2-*.patch
+    for rust in climb/*/Desktop/patches/adblock-rust.patch.gz; do
+      [[ ! -f "$rust" ]] || gzip -dc "$rust"
+    done | patch_paths
+  } | sort -u > climb/patch-paths.tmp
   mv climb/patch-paths.tmp climb/patch-paths
 fi
 {

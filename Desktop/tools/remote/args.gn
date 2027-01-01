@@ -3,6 +3,8 @@ target_cpu = "arm64"
 is_debug = false
 dcheck_always_on = true
 is_official_build = false
+# chrome://credits is a placeholder without this.
+generate_about_credits = true
 is_component_build = false
 symbol_level = 0
 blink_symbol_level = 0
