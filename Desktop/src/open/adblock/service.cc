@@ -74,12 +74,14 @@ Service::Service(Profile* profile)
   if (!profile_->IsOffTheRecord()) {
     // Panels::MaybeWelcome shows the setup on the same condition. It runs
     // after the first window, which can be later than the first list check.
+    // The setup never comes back, so a start without it asks nothing.
     auto* prefs = profile_->GetPrefs();
-    if (!prefs->GetBoolean(kWelcomeSeen) &&
-        (prefs->HasPrefPath(kWelcomeSeen) ||
-         !base::CommandLine::ForCurrentProcess()->HasSwitch("no-first-run"))) {
-      prefs->SetBoolean(kAsks, true);
-    }
+    prefs->SetBoolean(
+        kAsks,
+        !prefs->GetBoolean(kWelcomeSeen) &&
+            (prefs->HasPrefPath(kWelcomeSeen) ||
+             !base::CommandLine::ForCurrentProcess()->HasSwitch(
+                 "no-first-run")));
     lists_ = std::make_unique<Lists>(profile_);
   }
   auto* owner = lists_ ? this : Get(profile_->GetOriginalProfile());
