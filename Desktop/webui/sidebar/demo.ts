@@ -579,17 +579,79 @@ function updateAgent(id: string, agent: Space["agent"]): void {
 export const actions: SidebarActions = {
   stopAgent: id => updateAgent(id, null),
   continueAgent: id => updateAgent(id, { ...activeSpace().space.agent!, paused: false }),
-  activate(id) {
-    for (const item of everyTab()) {
-      updateTab(item.id, current => ({ ...current, active: current.id === id, unloaded: current.id === id ? false : current.unloaded, multiselected: false }));
+  activate(id, _split, toggleSelection = false) {
+    const all = everyTab();
+    const target = all.find(item => item.id === id);
+    if (!target) {
+      return;
+    }
+    if (!toggleSelection) {
+      const group = target.splitId ? new Set(all.filter(t => t.splitId === target.splitId).map(t => t.id)) : new Set([id]);
+      for (const item of all) {
+        updateTab(item.id, current => ({
+          ...current,
+          active: current.id === id,
+          unloaded: group.has(current.id) ? false : current.unloaded,
+          multiselected: group.size > 1 && group.has(current.id),
+        }));
+      }
+      update();
+      return;
+    }
+    const selected = new Set(all.filter(item => item.active || item.multiselected).map(item => item.id));
+    const group = target.splitId ? all.filter(t => t.splitId === target.splitId).map(t => t.id) : [id];
+    let nextActive = all.find(item => item.active)?.id ?? "";
+    if (selected.has(id)) {
+      if (selected.size <= group.length) {
+        return;
+      }
+      for (const gid of group) {
+        selected.delete(gid);
+      }
+      if (group.includes(nextActive)) {
+        nextActive = all.find(item => selected.has(item.id))?.id ?? "";
+      }
+    } else {
+      for (const gid of group) {
+        selected.add(gid);
+      }
+    }
+    for (const item of all) {
+      updateTab(item.id, current => ({
+        ...current,
+        active: current.id === nextActive,
+        unloaded: current.id === nextActive ? false : current.unloaded,
+        multiselected: selected.size > 1 && selected.has(current.id),
+      }));
     }
     update();
   },
   selectRange(ids, additive) {
-    const selected = new Set(ids);
-    for (const item of everyTab()) {
+    const all = everyTab();
+    const active = all.find(item => item.active);
+    if (!active) {
+      return;
+    }
+    const selected = new Set<string>(additive ? all.filter(item => item.active || item.multiselected).map(item => item.id) : []);
+    const addWithSplit = (tid: string): void => {
+      const found = all.find(item => item.id === tid);
+      if (!found) return;
+      if (found.splitId) {
+        for (const pane of all) {
+          if (pane.splitId === found.splitId) selected.add(pane.id);
+        }
+      } else {
+        selected.add(found.id);
+      }
+    };
+    addWithSplit(active.id);
+    for (const id of ids) {
+      addWithSplit(id);
+    }
+    for (const item of all) {
       updateTab(item.id, current => ({
-        ...current, multiselected: current.active || selected.has(current.id) || (additive && current.multiselected),
+        ...current,
+        multiselected: selected.size > 1 && selected.has(current.id),
       }));
     }
     update();
