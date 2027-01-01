@@ -171,7 +171,8 @@ Recheck them after OS changes. See XNU `bsd/sys/proc_info_private.h`,
 Reject busy attempts before taking a slot. Each remaining sample separately
 acquires the exclusive heavy ticket and `/usr/bin/lockf -k
 /tmp/open-onscreen-e2e.lock`. Require two load1 readings at most 3.5 ten
-seconds apart. Record machine, OS, browser version, settings, power, load,
+seconds apart before a browser starts. After the start load1 contains that
+browser's own work: record it, but never drop a sample for it. Record machine, OS, browser version, settings, power, load,
 pressure and thermal state. Repeat checks around each sample and every five
 seconds in long measurements. Reject abnormal pressure, serious or critical
 thermal state, CPU limits or power changes. Keep raw JSON private. Require

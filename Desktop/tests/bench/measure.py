@@ -149,7 +149,7 @@ def resources(driver, site, pid, existing, sample):
         site.wait(name, "loaded")
     check_driver(driver, tabs)
     time.sleep(60)
-    if not qualify(sample, "after_settling"):
+    if not qualify(sample, "after_settling", before=False):
         return
     sample["census"] = before = mac.census(pid, existing)
     if metric == "cpu":
@@ -196,9 +196,11 @@ def monitor(sample):
         worker.join()
 
 
-def qualify(sample, key):
+def qualify(sample, key, before=True):
+    # Load1 must be low before a browser starts. Afterwards it contains that
+    # browser's own work, so it is recorded, never a reason to drop a sample.
     state = sample[key] = mac.conditions()
-    problems = mac.issues(state)
+    problems = mac.issues(state, before)
     if "scanners" in sample:
         users = mac.cpu_users()
         state["scanners"] = mac.scanners(users)
@@ -241,7 +243,7 @@ def measure(app, sample, suites):
                 return
             startup = metric in ("cold", "warm")
             with launch(app, profile, site, sample, startup) as (driver, pid):
-                if not startup and not qualify(sample, "at_measurement"):
+                if not startup and not qualify(sample, "at_measurement", before=False):
                     return
                 if metric in ("navigation", "control"):
                     sample["values"] = site.navigate(driver)
