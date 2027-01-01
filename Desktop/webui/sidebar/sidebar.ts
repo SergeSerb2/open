@@ -236,6 +236,7 @@ function place({section, space, folder, neighbor, before}: MoveTarget): WireMove
 const actions: SidebarActions = {
   activate: (id, split, toggle = false) =>
       split ? sidebar.toggleSplit(id) : sidebar.activate(id, toggle),
+  selectRange: (ids, additive) => sidebar.selectRange(ids, additive),
   close: id => sidebar.close(id),
   moveItems: (ids, target) => sidebar.moveItems([...ids], place(target)),
   openDropped: target => sidebar.openDropped(place(target)),

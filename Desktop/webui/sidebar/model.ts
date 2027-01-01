@@ -229,6 +229,7 @@ export interface DragPicture {
 // every id against the window (sidebar_ui.cc Find()).
 export interface SidebarActions {
   activate(tabId: string, toggleSplit?: boolean, toggleSelection?: boolean): void; // mojom Sidebar.Activate
+  selectRange(ids: string[], additive: boolean): void; // mojom Sidebar.SelectRange
   close(tabId: string): void; // mojom Sidebar.Close
   // mojom Sidebar.MoveItems: any set of tabs, or one folder.
   moveItems(ids: readonly string[], target: MoveTarget): Promise<MoveAnswer>;
