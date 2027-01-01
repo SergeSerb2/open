@@ -1,15 +1,16 @@
 #!/bin/bash
 # film.sh <work folder> [film|film-plain|tall|short] [render.mjs options]: one cut with its music.
-# Two processes: inside the balloon and outside do not depend on each other.
+# Two processes: one draws the inside and then the end, the other one the middle.
 # Frames that exist are kept, so a run that was stopped goes on where it was.
 set -e
 here=$(dirname "$(realpath "$0")")/.. work=$1 cut=${2:-film}; shift; [ $# -gt 0 ] && shift
 mkdir -p "$work"
 render() { nice -n 15 node "$here/tools/render.mjs" "$work/pictures" "$work/frames" --cut "$cut" --frames "$@"; }
 [ -d "$work/pictures" ] || node "$here/windows/build.mjs" "$work/pictures"
-out=420; [ "$cut" = short ] && out=90
-render 0-$((out - 1)) "$@" & one=$!
-render $out-99999 "$@" & two=$!
+out=420; [ "$cut" = short ] && out=75
+all=$(node --input-type=module -e "import {cuts} from '$(realpath "$here")/timeline.ts'; console.log(cuts['$cut'].bars * 60)") half=$((out + (all - out) * 54 / 100))
+{ render 0-$((out - 1)) "$@"; render $half-99999 "$@"; } & one=$!
+render $out-$((half - 1)) "$@" & two=$!
 score=score; [ "$cut" = short ] && score=short
 [ "$cut" = short ] && export LEVEL=.80   # as loud as the film
 nice -n 15 node "$here/music/$score.mjs" "$work/music.wav" "$cut"

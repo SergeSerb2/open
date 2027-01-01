@@ -15,6 +15,7 @@ export interface Moment extends Values {
   late: number;        // how many bars the comparison has put in
   compare: boolean;    // this cut has a comparison
   tallCut: boolean;
+  passers: boolean;    // single balloons come near the eye; a short cut has no room for them
   wipe: [index: number, way: number]|null;   // a balloon that flies past the lens, from -1 to 1
   time: number;        // seconds
   outside: boolean;
@@ -108,7 +109,7 @@ export function at(bar: number, film: number, time: number, cut: Cut, plus: numb
   const last = prints.findLastIndex(p => p.from <= bar), print = prints[last];
   const before = prints[last - 1]?.page ?? FIRST_PAGE;
   return {
-    ...values, bar, film, plus, late: cut.compare && plus > 0 ? Math.min(plus, COMPARE.bars) : 0, compare: cut.compare, tallCut: cut.shape === 'tall', wipe: wiped(cut, film), time, outside: out, eye, flame: fires(burns, bar, time), ask: fires(asks, bar, time + 3), dyes: RAW, next: COLORS,
+    ...values, bar, film, plus, late: cut.compare && plus > 0 ? Math.min(plus, COMPARE.bars) : 0, compare: cut.compare, tallCut: cut.shape === 'tall', passers: !cut.wipes, wipe: wiped(cut, film), time, outside: out, eye, flame: fires(burns, bar, time), ask: fires(asks, bar, time + 3), dyes: RAW, next: COLORS,
     page: print ? {now: before, next: print.page, print: clamp((bar - print.from) / (print.to - print.from))} : {now: FIRST_PAGE, next: FIRST_PAGE, print: 0},
     bars: typed.findLast(([at]) => at <= bar)?.[1] ?? typed[0]![1],
   };

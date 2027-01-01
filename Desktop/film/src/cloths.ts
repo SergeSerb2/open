@@ -244,7 +244,8 @@ void main() {
     inside = mix(1., 1. - smoothstep(1. - e, 1. + e, d), smoothstep(0., .02, uIcon));
     vec2 s = abs(p + vec2(0., .022)) / wide;
     shade = .30 * exp(-pow(max(0., pow(pow(s.x, n) + pow(s.y, n), 1. / n) - .94), 1.) * 9.) * smoothstep(.3, 1., uIcon);
-    at = p / (2. * uPlace.z) / vec2(uAspect, 1.) + .5;
+    // A tall picture is narrower than the icon in the end: then it gets larger, so that it fills the icon.
+    at = p * min(1., uPlace.z * uAspect / wide.x) / (2. * uPlace.z) / vec2(uAspect, 1.) + .5;
   }
   vec3 c = textureLod(uPicture, at, 0.).rgb;
   vec3 glow = vec3(0.);

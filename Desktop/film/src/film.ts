@@ -17,7 +17,7 @@ import {BRIGHT, FINISH, WORDS, WORDS_VERTEX} from './cloths.js';
 import {Indoors} from './indoors.js';
 import type {Moment} from './moment.js';
 import {at, moment} from './moment.js';
-import {Outdoors} from './outdoors.js';
+import {Outdoors, sunward} from './outdoors.js';
 import type {Picture} from './outdoors.js';
 import {Words} from './words.js';
 
@@ -117,7 +117,7 @@ class Film {
     if (start === undefined) {
       return cut.titles;
     }
-    const wide = {x: .045, y: .90, size: .066}, tall = {x: .07, y: .075, size: .044};
+    const wide = {x: .045, y: .90, size: .066}, tall = {x: .07, y: .068, size: .040};
     return [...cut.titles, ...facts.map((f, k): Title => ({from: start + slotOf(k)[0] + (k ? .04 : -.04), to: start + slotOf(k)[1] - (k + 1 < facts.length ? 0 : .06), lines: [f.line], ink: 'dark', wide, tall})),
       {from: start, to: start + slotOf(facts.length - 1)[1] - .06, lines: [], small: [NOTE], note: true, ink: 'dark', wide: {x: .045, y: .955, size: .05}, tall: {x: .07, y: .972, size: .05}}];
   }
@@ -228,6 +228,7 @@ class Film {
         m = m0;
       }
       if (m.outside) {
+        this.outdoors.lit = sunward(m0.high, m0.round);
         this.outdoors.draw(m, into, this.camera, size, title);
       } else {
         this.indoors.draw(m, into, this.camera(m.eye), size);

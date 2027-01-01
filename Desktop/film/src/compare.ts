@@ -46,4 +46,4 @@ export function hang(i: number, plus: number): number {
 // in the tall one, two above and two below.
 const STEP = clamp(66 / (NAMES.length - 1), 17.5, 30);
 export const SAILS = Math.min(18, STEP - 1);   // how wide the small sails are
-export const standing = (i: number, tall: boolean): Vec => tall ? ([[19, 4, 1], [1, -14, -25], [17.5, -14, -25], [9, -30, -46]] as Vec[])[i - 1]! : [STEP * i, 5, 4];
+export const standing = (i: number, tall: boolean): Vec => tall ? ([[19, 4, 1], [0, 5, -31], [19, 5, -31], [38, 5, -14]] as Vec[])[i - 1]! : [STEP * i, 5, 4];

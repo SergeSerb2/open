@@ -27,7 +27,7 @@ export class Words {
     for (const {from, to, lines, small, ink, note, ...place} of now) {
       const little = note ? height * (shape === 'wide' ? .030 : .0165) : 0;
       const {x, y, size} = place[shape], px = size * height, gone = clamp((m.film - to + .16) / .16);
-      pen.fillStyle = INK[ink];
+      pen.fillStyle = INK[place[shape].ink ?? ink];
       [...lines.map(line => ({line, font: `400 ${px}px "Dela Gothic One"`, high: px * 1.03, space: -.03 * px, down: .16})),
         ...(small ?? []).map(line => ({line, font: `500 ${little || Math.max(px * .30, height * (shape === 'wide' ? .038 : .024))}px "Instrument Sans"`, high: (little || Math.max(px * .30, height * (shape === 'wide' ? .038 : .024))) * 1.75, space: 0, down: .3}))]
           .reduce((base, {line, font, high, space, down}, i) => {

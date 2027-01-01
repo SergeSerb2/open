@@ -19,7 +19,7 @@ export const CARRIER = 2;
 // balloon flies "by" so many metres in each bar and is at its place at bar "mid".
 const near: Balloon[] = [
   {at: [47, 52, -36], turn: .7, lean: .17, colors: CREW[0]!, from: .05, mid: 10, by: [16, -3, 5]},
-  {at: [-122, 112, -8], turn: 1.4, lean: .15, colors: CREW[1]!, from: .2, mid: 10, by: [11, -2, 1]},
+  {at: [-122, 112, -8], turn: 1.4, lean: .15, colors: CREW[1]!, from: .2, mid: 10, by: [13.5, -2, 1]},
   {at: [96, 124, 22], turn: 0, lean: .14, colors: CREW[2]!, from: .35, mid: 11, by: [9, 0, 2]},
   {at: [190, 250, -52], turn: 2, lean: .13, colors: CREW[3]!, from: .1, mid: 14, by: [-15, 0, 3]},
   {at: [110, 230, 26], turn: 2.2, lean: .18, colors: CREW[4]!, from: .5, mid: 13, by: [12, 0, 2]},
@@ -30,12 +30,11 @@ const near: Balloon[] = [
 export const passing: Balloon[] = [
   {at: [-15, 13, -11], turn: .9, lean: .2, colors: CREW[9]!, from: 0, mid: 13.15, by: [15, 2, 26], long: [1, 1.6], tall: [1, 3.8]},
   {at: [27, 34, 17], turn: 2.8, lean: .12, colors: CREW[8]!, from: 0, mid: 13.6, by: [-12, 4, 9], long: [2.4, 3.65], tall: [.6, 3.85]},
-  {at: [-17, 24, -13], turn: 2.1, lean: .16, colors: CREW[10]!, from: 0, mid: 16.2, by: [-14, 3, 14], long: [.2, 1.2], tall: [.55, 1]},
-  {at: [34, 48, -3], turn: .4, lean: .15, colors: CREW[5]!, from: 0, mid: 19.2, by: [9, 4, -14], long: [.46, 3.6]},
-  {at: [20, -31, 3], turn: 1.1, lean: .18, colors: CREW[7]!, from: 0, mid: 22.35, by: [62, 6, 12], long: 1},
+  {at: [-17, 24, -13], turn: 2.1, lean: .16, colors: CREW[10]!, from: 0, mid: 16.2, by: [-14, 3, 14], long: [.2, 1.2], tall: [0, 0]},
+  {at: [34, 48, -3], turn: .4, lean: .15, colors: CREW[5]!, from: 0, mid: 19.2, by: [9, 4, -14], long: [.46, 3.6], tall: [0, 0]},
+  {at: [20, -31, 3], turn: 1.1, lean: .18, colors: CREW[7]!, from: 0, mid: 22.35, by: [62, 6, 12], long: 1, tall: [0, 0]},
   {at: [-37, -14, 13], turn: 2.4, lean: .14, colors: CREW[3]!, from: 0, mid: 22.5, by: [-22, 12, 7], long: 1},
-  {at: [44, 40, -26], turn: 1.9, lean: .16, colors: CREW[4]!, from: 0, mid: 24.2, by: [16, 5, 23], long: [1.2, 2.6]},
-  {at: [-31, 16, 3], turn: .2, lean: .2, colors: CREW[2]!, from: 0, mid: 27.2, by: [-3, -6, 22], long: [1.6, 1.3], tall: [.85, .85]},
+  {at: [60, 40, -26], turn: 1.9, lean: .16, colors: CREW[4]!, from: 0, mid: 24.2, by: [16, 5, 23], long: [1.2, 2.6]},
 ];
 // The others of the comparison: plain cloth without a dye.
 export const RIVALS = CARRIER + 1;
@@ -102,15 +101,16 @@ export function poses(m: Moment): Pose[] {
         z -= hang(k, Math.max(0, m.plus)) * (m.tallCut ? .5 : 1);
       }
     } else if (wipers.includes(b)) {
+      up = 0;
       if (m.wipe && wipers[m.wipe[0]] === b) {
         const ahead = unit(sub(m.eye.look, m.eye.at)), aside = unit(cross(ahead, m.eye.up));
-        [x, y, z] = add(add(m.eye.at, scale(ahead, 11.5)), scale(aside, m.wipe[1] * (m.wipe[0] ? -37 : 37)));
-        z -= 4;
+        [x, y, z] = add(add(m.eye.at, scale(ahead, 8.6)), scale(aside, m.wipe[1] * (m.wipe[0] ? -37 : 37)));
+        z -= 7;
         up = 1;
       }
     } else if (passes) {
       const [before, after] = [(m.tallCut ? b.tall : undefined) ?? b.long ?? 2.2].flat() as [number, number?];
-      up = gone > -before && gone < (after ?? before) ? 1 : 0;
+      up = m.passers && gone > -before && gone < (after ?? before) ? 1 : 0;
     }
     const float = Math.sin(m.time * .4 + i * 1.7);
     return {at: [x, y, z - (1 - up) * (1 - up) * Math.max(90, z + 66) - (up <= 0 ? 400 : 0) + .5 * float - m.rise], turn: b.turn + .06 * Math.sin(m.time * .3 + i), lean: b.lean + .025 * Math.sin(m.time * .5 + i),

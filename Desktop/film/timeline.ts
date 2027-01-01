@@ -89,8 +89,8 @@ export const outside: {wide: Key[], tall: Key[]} = {
     {bar: 11.95, at: [-6.6, -1.8, 1.0], look: [-5.35, 0, .95], tall: .42},
     {bar: 12.65, at: [-6.8, -2.0, -.75], look: [-5.4, 0, -.5], tall: .43},
     // One bar: far back in one breath.
-    {bar: 13.45, at: [2.6, -15.4, 1.4], look: [3.0, 0, .8], tall: .46},
-    {bar: 14.6, at: [3.3, -14.2, .9], look: [2.9, 0, .5], tall: .46},
+    {bar: 13.45, at: [2.8, -14.8, 1.3], look: [3.1, 0, .75], tall: .46},
+    {bar: 14.6, at: [3.7, -12.4, .8], look: [3.35, 0, .5], tall: .46},
     // Side by side: under the sail, in a turn.
     {bar: 15.25, at: [3.2, -10.6, -6.4], look: [1.6, 0, .4], tall: .56, up: [.14, 0, 1]},
     {bar: 15.95, at: [-1.6, -9.2, -8.4], look: [.8, 0, .7], tall: .60, up: [.34, 0, 1]},
@@ -113,8 +113,8 @@ export const outside: {wide: Key[], tall: Key[]} = {
     {bar: 23, plus: 1.7, at: [33, -73, .5], look: [32, 0, .4], tall: .375},
     // Night.
     {bar: 23.35, at: [2, -44, 1], look: [9, 0, 1], tall: .48},
-    {bar: 24.25, at: [9.6, -18, -4.8], look: [14.4, 0, -4.0], tall: .48},
-    {bar: 24.75, at: [11.0, -12.5, -4.9], look: [15.4, 3, -4.6], tall: .48},
+    {bar: 24.25, at: [10.4, -22, -4.6], look: [16.6, 0, -2.4], tall: .50},
+    {bar: 24.8, at: [11.6, -17.5, -4.9], look: [18.2, 3, -2.9], tall: .51},
     {bar: 25.35, at: [7.2, -25, -3.4], look: [8.4, 0, -.9], tall: .44},
     {bar: 26.5, at: [7.0, -24, -2.6], look: [7.6, 0, -.3], tall: .44},
     // Morning: past the calm window, and on to the balloon of the icon in one sweep.
@@ -136,9 +136,9 @@ export const outside: {wide: Key[], tall: Key[]} = {
     {bar: 9.1, at: [2.0, -13.2, -1.4], look: [0, 0, -.2], tall: .82},
     {bar: 9.8, at: [-2.6, -17.6, -1.6], look: [-.3, 0, -.9], tall: .82},
     {bar: 10.9, at: [-4.2, -18.4, -.6], look: [-.5, 0, -.7], tall: .80},
-    {bar: 11.4, at: [-6.9, -3.2, 2.4], look: [-5.87, 0, 2.15], tall: .75},
-    {bar: 11.95, at: [-6.8, -2.95, .9], look: [-5.85, 0, .85], tall: .75},
-    {bar: 12.65, at: [-7.0, -3.2, -.75], look: [-5.95, 0, -.55], tall: .76},
+    {bar: 11.4, at: [-6.75, -3.0, 2.4], look: [-5.70, 0, 2.15], tall: .75},
+    {bar: 11.95, at: [-6.65, -2.75, .9], look: [-5.74, 0, .85], tall: .75},
+    {bar: 12.65, at: [-6.85, -2.95, -.75], look: [-5.76, 0, -.55], tall: .76},
     {bar: 13.45, at: [1.4, -17.4, -1.2], look: [.5, 0, -1.7], tall: .80},
     {bar: 14.6, at: [1.9, -16.2, -1.4], look: [.4, 0, -1.8], tall: .80},
     {bar: 15.25, at: [2.7, -12.4, -7], look: [.6, 0, -.8], tall: .86, up: [.10, 0, 1]},
@@ -148,14 +148,14 @@ export const outside: {wide: Key[], tall: Key[]} = {
     {bar: 18.2, at: [.9, -8.8, -2.5], look: [1.3, 0, -2.4], tall: .72},
     {bar: 18.72, at: [2.87, -2.3, -.06], look: [2.87, 4, -.06], tall: .72},
     {bar: 18.721, at: [-3.0, -21, -7.5], look: [-1.0, 0, -1.8], tall: .84, cut: true},
-    {bar: 19.05, at: [-3.9, -14.4, -5.6], look: [-1.3, 0, -.6], tall: .90},
-    {bar: 19.45, at: [-4.0, -13, -5.2], look: [-1.2, 0, 1.2], tall: .95},
+    {bar: 19.05, at: [-4.9, -14.2, -5.6], look: [-1.4, 0, -.6], tall: .90},
+    {bar: 19.45, at: [-5.2, -12.4, -5.2], look: [-1.3, 0, 1.2], tall: .95},
     {bar: 19.95, at: [-1.8, -15.6, -4.2], look: [-.3, 0, -1.4], tall: .84},
     {bar: 20.45, at: [-.4, -15.6, -2.6], look: [0, 0, -2.0], tall: .76},
     {bar: 21.6, at: [.3, -15.1, -2.3], look: [0, 0, -2.0], tall: .76, still: true},
     {bar: 22.45, at: [-10, -62, 7], look: [.5, 0, 5], tall: .62},
-    {bar: 23, plus: .35, at: [7, -80, -4], look: [9.5, 0, -7], tall: .56},
-    {bar: 23, plus: 1.7, at: [12, -77, -5], look: [9.5, 0, -7.4], tall: .56},
+    {bar: 23, plus: .35, at: [7, -80, -4], look: [9.5, 0, -7], tall: .58},
+    {bar: 23, plus: 1.7, at: [12, -78, -5], look: [9.5, 0, -7.4], tall: .58},
     {bar: 23.35, at: [3, -50, 0], look: [7, 0, 0], tall: .70},
     {bar: 24.25, at: [12.3, -25, -6], look: [14.4, 0, -5.4], tall: .80},
     {bar: 24.75, at: [13.0, -22.5, -6.2], look: [14.8, 0, -5.6], tall: .80},
@@ -213,7 +213,7 @@ export const tracks = {
   loose: [[19.35, 1], [20.05, 0]],                                      // 1: the eye does not jump with it
   ballast: [[19, 0], [20.4, 1, 'line']],
   swarm: [[7, 0], [9.0, 0], [11.4, 1], [21.75, 1], [22.9, 2, 'line']],     // how much of the crew is up
-  dim: [[17.45, 0], [17.7, 1], [18.7, 1], [18.71, 0]],
+  dim: [[13.49, 0], [13.56, .72], [14.42, .72], [14.6, 0], [17.45, 0], [17.7, 1], [18.7, 1], [18.71, 0]],
   command: [[13.14, 0], [13.5, 1, 'in'], [14.45, 1], [14.7, 0]],         // the command bar falls on the sail and goes
   dock: [[14.9, 0], [16, 1]],
   peek: [[17.45, 0], [18.05, 1], [18.72, 1], [18.721, 0]],
@@ -259,20 +259,20 @@ export const typed: Array<[bar: number, picture: string]> = [
 // A place is the left edge and the first baseline in parts of the picture. The
 // size is a part of its height. The words stand behind the balloons and the
 // sail: nothing that we show is ever covered by them.
-export interface Place {x: number, y: number, size: number, center?: boolean}
+export interface Place {x: number, y: number, size: number, center?: boolean, ink?: 'dark'|'light'}
 export interface Title {from: number, to: number, lines: string[], small?: string[], ink: 'dark'|'light', wide: Place, tall: Place, stack?: string[], plus?: true, note?: true}
 const LOW: Place = {x: .07, y: .785, size: .054};
 export const titles: Title[] = [
   {from: 5.0, to: 5.95, lines: ['Every stripe', 'is a Space.'], ink: 'light', wide: {x: .05, y: .80, size: .092}, tall: LOW},
   {from: 9.40, to: 11.07, lines: ['Open.'], small: ['A new browser.'], ink: 'dark', wide: {x: .05, y: .50, size: .205}, tall: {x: .07, y: .80, size: .13}},
-  {from: 11.15, to: 12.85, lines: ['Tie down', 'what matters.'], small: ['Pins and folders.'], ink: 'dark', wide: {x: .04, y: .44, size: .072}, tall: {x: .05, y: .44, size: .036}},
+  {from: 11.15, to: 12.85, lines: ['Tie down', 'what matters.'], small: ['Pins and folders.'], ink: 'dark', wide: {x: .04, y: .44, size: .072}, tall: {x: .045, y: .44, size: .033}},
   {from: 13.25, to: 14.92, lines: ['One bar', 'for all of it.'], small: ['Tabs, Spaces, search, commands.'], ink: 'dark', wide: {x: .615, y: .44, size: .068}, tall: LOW},
-  {from: 15.25, to: 16.92, lines: ['Fly side', 'by side.'], small: ['Split View.'], ink: 'light', wide: {x: .05, y: .20, size: .086}, tall: {x: .07, y: .80, size: .062}},
+  {from: 15.25, to: 16.92, lines: ['Fly side', 'by side.'], small: ['Split View.'], ink: 'light', wide: {x: .05, y: .20, size: .086}, tall: {x: .07, y: .80, size: .062, ink: 'dark'}},
   {from: 17.05, to: 18.72, lines: ['Look before', 'you land.'], small: ['Peek.'], ink: 'dark', wide: {x: .05, y: .82, size: .066}, tall: LOW},
-  {from: 19.2, to: 20.35, lines: ['Drop the ballast.'], ink: 'dark', wide: {x: .05, y: .90, size: .080}, tall: LOW},
+  {from: 19.2, to: 20.35, lines: ['Drop the ballast.'], ink: 'dark', wide: {x: .05, y: .90, size: .080}, tall: {...LOW, size: .047}},
   {from: 20.38, to: 22.05, lines: ['Read it in your language.'], small: ['Translated on your computer.'], ink: 'dark', wide: {x: .05, y: .87, size: .068}, tall: {x: .07, y: .80, size: .05}, stack: ['Read it in', 'your language.']},
   {from: 22.05, to: 23.0, lines: ['Bring', 'your crew.'], ink: 'dark', wide: {x: .05, y: .78, size: .090}, tall: LOW},
-  {from: 23.8, to: 24.95, lines: ['Agents get', 'their own Space.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: LOW},
+  {from: 23.8, to: 24.95, lines: ['Agents get', 'their own Space.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: {...LOW, size: .049}},
   {from: 25.05, to: 26.75, lines: ['They ask before they', 'buy, send or delete.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: {x: .07, y: .775, size: .05}, stack: ['They ask before', 'they buy, send', 'or delete.']},
 ];
 
@@ -287,7 +287,7 @@ export interface Cut {shape: 'wide'|'tall', bars: number, parts: Part[], eyes: K
 // Where the eye is fast, the shutter stays open for so many pictures.
 const fast: Fast[] = [
   {from: 6.35, to: 9.02, pictures: 6}, {from: 11, to: 11.5, pictures: 5}, {from: 12.7, to: 13.56, pictures: 5}, {from: 14.5, to: 16.1, pictures: 4}, {from: 16.7, to: 17.4, pictures: 4},
-  {from: 18.3, to: 20.3, pictures: 6}, {from: 21.7, to: 23, pictures: 4}, {from: 0, to: .4, pictures: 4, plus: true}, {from: 23, to: 24.2, pictures: 4}, {from: 24.7, to: 25.4, pictures: 4}, {from: 26.4, to: 28.8, pictures: 5},
+  {from: 18.3, to: 19.05, pictures: 6}, {from: 19.05, to: 19.55, pictures: 12}, {from: 19.55, to: 20.3, pictures: 6}, {from: 21.7, to: 23, pictures: 4}, {from: 0, to: .4, pictures: 4, plus: true}, {from: 23, to: 24.2, pictures: 4}, {from: 24.7, to: 25.4, pictures: 4}, {from: 26.4, to: 28.8, pictures: 5},
 ];
 
 function whole(shape: 'wide'|'tall', compare: boolean): Cut {
@@ -300,38 +300,45 @@ function whole(shape: 'wide'|'tall', compare: boolean): Cut {
     titles: move(titles).map(t => shape === 'tall' && t.stack ? {...t, lines: t.stack} : t), shots: move(shots), fast: move(fast)};
 }
 
-// Fifteen seconds, six bars, with its own eye. A fire, the way out, the sail, the
-// question at night, the mark. The first two joins lie in the light. In the last
-// two a balloon flies past the lens, and it is another hour of the day behind it.
+// Fifteen seconds, six bars, with its own eye. A fire, the rush through the crown,
+// the sail, through its page to the fall of the sidebar, the question at night, the
+// mark. The first three joins lie in the light. In the last two a balloon flies past
+// the lens, and it is another hour of the day behind it.
 const short: Cut = {
   shape: 'wide', bars: 6, compare: false,
-  parts: [{at: 0, from: .875}, {at: .75, from: 6.25}, {at: 1.5, from: 8.5}, {at: 3, from: 25}, {at: 4.25, from: 28.25}],
-  white: [[.64, 0], [.74, 1], [.76, 1], [.98, 0], [1.36, 0], [1.47, 1], [1.53, 1], [1.86, 0]],
-  wipes: [3, 4.25],
+  parts: [{at: 0, from: .875}, {at: .75, from: 6.5}, {at: 1.25, from: 8.5}, {at: 2.75, from: 18.85}, {at: 3.5, from: 25.25}, {at: 4.5, from: 28.25}],
+  white: [[.69, 0], [.745, .9], [.755, .9], [.88, 0], [1.12, 0], [1.23, 1], [1.27, 1], [1.58, 0], [2.63, 0], [2.74, 1], [2.77, 1], [3.0, 0]],
+  wipes: [3.5, 4.5],
   eyes: [
     {bar: 0, at: [.85, -1.0, 1.87], look: [-.05, .1, 2.04], tall: .28},
     {bar: .4, at: [1.0, -1.15, 1.8], look: [-.15, 1.2, 2.2], tall: .48},
     {bar: .75, at: [.8, -1.5, 1.75], look: [-.3, 3.4, 2.8], tall: .62},
-    {bar: .7501, at: [0, 8.6, 3.2], look: [0, 21.6, 3.35], tall: .64, up: [.8, 0, .6], cut: true},
-    {bar: 1.1, at: [0, 14.5, 3.25], look: [0, 26, 3.25], tall: .70, up: [1, 0, -.35]},
-    {bar: 1.5, at: [0, 22.3, 3.25], look: [0, 34, 3.25], tall: .78, up: [0, 0, -1]},
-    {bar: 1.5001, at: [17, 6, 13], look: [1, 1, 10], tall: .64, cut: true},
-    {bar: 1.8, at: [8, -9.6, -.8], look: [.2, 0, 2.6], tall: .60},
-    {bar: 2.1, at: [2.2, -11.6, -.9], look: [-.6, 0, .9], tall: .57},
-    {bar: 2.55, at: [-4.3, -16.2, -.4], look: [-4.2, 0, .8], tall: .53},
-    {bar: 3, at: [-5.6, -17.4, .4], look: [-4.8, 0, .9], tall: .52},
-    {bar: 3.0001, at: [6.4, -27, -3.4], look: [8.0, 0, -.9], tall: .44, cut: true},
-    {bar: 4.25, at: [7.3, -23.4, -2.7], look: [7.8, 0, -.4], tall: .44},
-    {bar: 4.2501, at: [-8.6, -8, 5.0], look: [-17.5, 18, 9.4], tall: .42, cut: true},
-    {bar: 4.75, at: [-14.4, -3, 7.2], look: [-29.1, 40, 15.0], tall: .30},
+    {bar: .7501, at: [0, 9.5, 3.22], look: [0, 22, 3.3], tall: .66, up: [.9, 0, .2], cut: true},
+    {bar: 1.0, at: [0, 15, 3.25], look: [0, 27, 3.25], tall: .71, up: [.8, 0, -.6]},
+    {bar: 1.25, at: [0, 22.3, 3.25], look: [0, 34, 3.25], tall: .78, up: [0, 0, -1]},
+    {bar: 1.2501, at: [17, 6, 13], look: [1, 1, 10], tall: .64, cut: true},
+    {bar: 1.55, at: [8, -9.6, -.8], look: [.2, 0, 2.6], tall: .60},
+    {bar: 1.8, at: [1.6, -12, -.9], look: [-1.2, 0, .9], tall: .57},
+    {bar: 2.1, at: [-4.0, -15.4, -.5], look: [-4.3, 0, .8], tall: .54},
+    {bar: 2.48, at: [-4.4, -14.6, -.1], look: [-4.0, 0, .8], tall: .53},
+    {bar: 2.75, at: [-.6, -2.4, 1.4], look: [-.4, 5, 1.5], tall: .53},
+    {bar: 2.7501, at: [-4.0, -17, -6.6], look: [-2.7, 0, -.3], tall: .66, cut: true},
+    {bar: 2.95, at: [-4.3, -12.8, -5.4], look: [-2.8, 0, .2], tall: .68},
+    {bar: 3.35, at: [-4.2, -11.8, -5.0], look: [-2.4, 0, 2.4], tall: .72},
+    {bar: 3.5, at: [-3.7, -12.2, -4.7], look: [-2.0, 0, 2.2], tall: .70},
+    {bar: 3.5001, at: [12.0, -13.5, -5.2], look: [14.9, 2, -4.4], tall: .50, cut: true},
+    {bar: 4.0, at: [8.4, -22, -3.9], look: [10.0, 0, -1.9], tall: .47},
+    {bar: 4.5, at: [6.6, -26.5, -2.8], look: [7.6, 0, -.6], tall: .45},
+    {bar: 4.5001, at: [-8.6, -8, 5.0], look: [-17.5, 18, 9.4], tall: .42, cut: true},
+    {bar: 5.0, at: [-14.4, -3, 7.2], look: [-29.1, 40, 15.0], tall: .30},
     {bar: 6, at: [-14.4, -2.4, 7.4], look: [-29.1, 40, 15.4], tall: .30, still: true},
   ],
   titles: [
-    {from: 2.05, to: 3.0, lines: ['Open.'], ink: 'dark', wide: {x: .05, y: .54, size: .205}, tall: LOW},
-    {from: 3.04, to: 4.3, lines: ['They ask before they', 'buy, send or delete.'], ink: 'light', wide: {x: .05, y: .82, size: .074}, tall: LOW},
+    {from: 1.93, to: 2.60, lines: ['Open.'], ink: 'dark', wide: {x: .05, y: .54, size: .205}, tall: LOW},
+    {from: 3.56, to: 4.55, lines: ['Agents', 'ask first.'], ink: 'light', wide: {x: .05, y: .76, size: .125}, tall: LOW},
   ],
-  shots: [{name: 'Fire', from: 0, to: .75}, {name: 'Up', from: .75, to: 1.5}, {name: 'Open', from: 1.5, to: 3}, {name: 'Night', from: 3, to: 4.25}, {name: 'Mark', from: 4.25, to: 6}],
-  fast: [{from: .5, to: 2.1, pictures: 6}, {from: 2.75, to: 3.25, pictures: 8}, {from: 4, to: 4.8, pictures: 8}],
+  shots: [{name: 'Fire', from: 0, to: .75}, {name: 'Up', from: .75, to: 1.25}, {name: 'Open', from: 1.25, to: 2.75}, {name: 'Ballast', from: 2.75, to: 3.5}, {name: 'Night', from: 3.5, to: 4.5}, {name: 'Mark', from: 4.5, to: 6}],
+  fast: [{from: .5, to: 2.1, pictures: 6}, {from: 2.5, to: 2.95, pictures: 6}, {from: 2.95, to: 3.28, pictures: 12}, {from: 3.28, to: 3.72, pictures: 16}, {from: 3.72, to: 4.28, pictures: 3}, {from: 4.28, to: 4.72, pictures: 16}, {from: 4.72, to: 5.05, pictures: 6}],
 };
 
 export const cuts: Record<string, Cut> = {

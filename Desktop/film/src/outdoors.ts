@@ -54,6 +54,7 @@ export class Outdoors {
   private clouds: Target;
   private backdrop: Target|undefined;
   private sun = '';
+  lit: Vec = [0, 0, 1];   // the sun of this frame, for the clouds: the same while the shutter is open
 
   constructor(private device: Device, private pictures: Map<string, Picture>, private share: {rest: WebGLTexture, creases: WebGLTexture, letters: WebGLTexture}, private small: number) {
     const {gl} = device, weave = sail(TALL);
@@ -97,10 +98,10 @@ export class Outdoors {
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     // For each height of the sun: a limit here would make a frame depend on the ones before it.
-    if (sun.join() !== this.sun) {
-      this.sun = sun.join();
+    if (this.lit.join() !== this.sun) {
+      this.sun = this.lit.join();
       device.into(this.clouds);
-      p.light.use({uHeights: this.heights.texture, uSun: sun});
+      p.light.use({uHeights: this.heights.texture, uSun: this.lit});
       device.fill();
       device.mips(this.clouds.texture);
     }
