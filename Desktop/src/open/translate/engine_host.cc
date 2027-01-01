@@ -318,8 +318,8 @@ bool TranslateEngineHost::SimulateCrashForTesting() {
   if (!process) {
     return false;
   }
-  process->Shutdown(content::RESULT_CODE_KILLED);
-  return true;
+  // False while the process still starts: nothing was stopped.
+  return process->Shutdown(content::RESULT_CODE_KILLED);
 }
 
 void TranslateEngineHost::Ready(
