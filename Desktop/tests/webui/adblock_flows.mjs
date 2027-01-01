@@ -42,22 +42,33 @@ try {
     SiteHandler.getRemote = () => ({observe() {}, setSolidRects() {}, action: window.recordAction});
   `);
   await exercise('overlays/site/site.html', async (evaluate, click) => {
-    const update = (available, enabled, count) => evaluate(`send('update', {
+    const update = (available, enabled, count, reload = false) => evaluate(`send('update', {
       domain: 'fixture.test', x: 40, y: 40, mac: true,
       state: JSON.stringify({share_enabled: true, addons: [], permissions: [],
-        adblock_available: ${available}, adblock: ${enabled}, blocked_count: ${count}})
+        adblock_available: ${available}, adblock: ${enabled}, blocked_count: ${count},
+        adblock_reload: ${reload}})
     })`);
+    const detail = () => evaluate('document.querySelector("#adblock-count").innerText');
     await update(true, true, 6);
     const toggle = 'document.querySelector("#adblock")';
-    assert.equal(await evaluate(toggle + '.ariaLabel'), 'Ads and trackers blocked on this site');
+    assert.equal(await evaluate(toggle + '.ariaLabel'), 'Block ads and trackers');
     assert.equal(await evaluate(toggle + '.ariaChecked'), 'true');
-    assert.equal(await evaluate('document.querySelector("#adblock-count").innerText'), '6 blocked on this page');
+    assert.equal(await detail(), '6 blocked on this page');
     assert.ok(await evaluate(`document.querySelector('#site-control').scrollWidth <= 220`));
     await click('#adblock');
     await update(true, false, 0);
     assert.equal(await evaluate(toggle + '.ariaChecked'), 'false');
+    assert.equal(await detail(), 'Off for this site');
     await click('#adblock');
+    // The page started with the other state and still shows it.
+    for (const [available, enabled, text] of [
+      [true, false, 'Reload to turn off'], [false, false, 'Reload to turn off'], [true, true, 'Reload to turn on'],
+    ]) {
+      await update(available, enabled, 6, true);
+      assert.equal(await detail(), text);
+    }
     await update(false, false, 0);
+    assert.equal(await detail(), 'Off in Settings');
     assert.ok(await evaluate(toggle + '.disabled'));
     await click('#adblock');
     assert.deepEqual(await evaluate('actions'), [['adblock', 'fixture.test'], ['adblock', 'fixture.test']]);

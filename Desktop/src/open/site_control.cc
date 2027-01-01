@@ -61,6 +61,7 @@
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/content_settings_utils.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/security_state/content/content_utils.h"
 #include "components/security_state/core/security_state.h"
@@ -269,6 +270,12 @@ class SiteView : public SiteBase,
     if (Page()) {
       count_ = adblock::TabHelper::GetOrCreate(Page())->ObserveCount(
           base::BindRepeating(&SiteView::Update, weak_factory_.GetWeakPtr()));
+    }
+    // Settings or another window can turn a switch while this is open.
+    adblock_.Init(window()->GetProfile()->GetPrefs());
+    for (const auto* pref : {adblock::kEnabled, adblock::kExceptions}) {
+      adblock_.Add(pref, base::BindRepeating(&SiteView::Update,
+                                             weak_factory_.GetWeakPtr()));
     }
     media_.Observe(MediaCaptureDevicesDispatcher::GetInstance()
                        ->GetMediaStreamCaptureIndicator()
@@ -702,6 +709,7 @@ class SiteView : public SiteBase,
   }
 
   base::CallbackListSubscription count_;
+  PrefChangeRegistrar adblock_;
   content::WeakDocumentPtr preview_;
   base::ScopedObservation<webrtc::MediaCaptureIndicator,
                           webrtc::MediaCaptureIndicator::Observer>
@@ -905,11 +913,13 @@ base::DictValue SiteControlController::GetState() const {
 
   auto* blocker = adblock::Service::Get(profile);
   auto* counts = adblock::TabHelper::FromWebContents(contents);
+  const bool blocks = blocker && blocker->BlocksOn(url);
   auto* bookmarks = BookmarkModelFactory::GetForBrowserContext(profile);
   return base::DictValue()
       .Set("adblock_available", http_or_https && blocker && blocker->IsEnabled())
-      .Set("adblock", blocker && blocker->IsEnabled() &&
-                          !blocker->IsExcludedOnUi(url.host()))
+      .Set("adblock", blocks)
+      .Set("adblock_reload",
+           http_or_https && blocks != (counts && counts->started_blocking()))
       .Set("blocked_count", counts ? counts->total_count() : 0)
       .Set("open", IsOpen())
       .Set("sharing", std::move(sharing))

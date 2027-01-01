@@ -19,6 +19,7 @@ interface State {
   boost_enabled: boolean;
   adblock_available: boolean;
   adblock: boolean;
+  adblock_reload: boolean;
   blocked_count: number;
   bookmarked: boolean;
   reader: boolean;
@@ -129,14 +130,18 @@ function render(model: SiteModel) {
   if (state.permissions.length || state.share_enabled) {
     const settings = section('Settings', button('more', 'Site settings', action('settings'), undefined, 'More'));
     if (state.share_enabled) {
-      const title = 'Ads and trackers blocked on this site';
+      const title = 'Block ads and trackers';
       const toggle = button('adblock', title, action('adblock', model.domain));
       toggle.setAttribute('role', 'switch');
       toggle.setAttribute('aria-checked', String(state.adblock));
       toggle.disabled = !state.adblock_available;
       const label = node('span', 'name', title);
-      const detail = node('small', '', state.adblock_available ?
-          `${state.blocked_count} blocked on this page` : 'Off in Settings');
+      // A page keeps what it started with until it loads again.
+      const detail = node('small', '',
+          state.adblock_reload ? `Reload to turn ${state.adblock ? 'on' : 'off'}` :
+          !state.adblock_available ? 'Off in Settings' :
+          !state.adblock ? 'Off for this site' :
+          `${state.blocked_count} blocked on this page`);
       detail.id = 'adblock-count';
       toggle.setAttribute('aria-describedby', detail.id);
       label.append(detail);
