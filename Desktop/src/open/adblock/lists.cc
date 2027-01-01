@@ -9,11 +9,13 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
@@ -50,22 +52,35 @@ GURL Source() {
   return url;
 }
 
-bool ValidList(std::string_view body, std::string_view title, bool local) {
+constexpr size_t kVersionSize = 12;
+// The versions in easylist.dat, known without unpacking it.
+constexpr char kBundledEasyList[] = "202612230217";
+constexpr char kBundledPrivacy[] = "202612230210";
+
+bool ValidVersion(std::string_view version) {
+  return version.size() == kVersionSize &&
+         std::ranges::all_of(version,
+                             [](char c) { return base::IsAsciiDigit(c); });
+}
+
+// The version of a usable list, else an empty string.
+std::string CheckList(std::string_view body,
+                      std::string_view title,
+                      bool local) {
   if (!body.starts_with("[Adblock Plus ") || !body.ends_with('\n') ||
       !base::IsStringUTF8(body) || body.contains('\0')) {
-    return false;
+    return {};
   }
   const auto header = body.substr(0, 512);
   constexpr std::string_view marker = "\n! Version: ";
   const auto pos = header.find(marker);
   if (!header.contains(title) || pos == std::string_view::npos) {
-    return false;
+    return {};
   }
-  const auto version = header.substr(pos + marker.size());
-  if (version.size() <= 12 || version[12] != '\n' ||
-      !std::ranges::all_of(version.substr(0, 12),
-                           [](char c) { return base::IsAsciiDigit(c); })) {
-    return false;
+  const auto line = header.substr(pos + marker.size());
+  const std::string version(line.substr(0, line.find('\n')));
+  if (!ValidVersion(version)) {
+    return {};
   }
   size_t rules = 0;
   while (!body.empty()) {
@@ -75,35 +90,11 @@ bool ValidList(std::string_view body, std::string_view title, bool local) {
     }
     body.remove_prefix(end + 1);
   }
-  return rules >= (local ? 1u : 30000u);
+  return rules >= (local ? 1u : 30000u) ? version : std::string();
 }
 
 std::string Prefix() {
   return std::string(open_adblock::open_adblock_engine_format()) + "\n";
-}
-
-std::shared_ptr<const EngineHolder> ReadEngine(std::string_view bytes) {
-  // Bind the digest to the exact bridge format as well as the data.
-  const auto prefix = Prefix();
-  if (bytes.size() <= 64 + prefix.size() ||
-      bytes.substr(0, 64) !=
-          base::HexEncodeLower(crypto::hash::Sha256(bytes.substr(64))) ||
-      !bytes.substr(64).starts_with(prefix)) {
-    return nullptr;
-  }
-  bytes.remove_prefix(64 + prefix.size());
-  auto engine = open_adblock::open_adblock_create_empty();
-  if (!open_adblock::open_adblock_deserialize(
-          *engine,
-          rust::Slice<const uint8_t>(
-              reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))) {
-    return nullptr;
-  }
-  auto holder = MakeEngineHolder(std::move(engine));
-  VLOG(1) << "AdBlock: dat_bytes=" << bytes.size() << " regex_program_bytes="
-          << open_adblock::open_adblock_regex_program_memory_usage(
-                 *holder->engine);
-  return holder;
 }
 
 void Install(scoped_refptr<Matcher> matcher,
@@ -120,8 +111,42 @@ void Install(scoped_refptr<Matcher> matcher,
 
 struct Lists::Snapshot {
   std::shared_ptr<const EngineHolder> engine;
+  ListVersions versions;
   base::Time checked;
 };
+
+// The digest, then the format line, the versions line and the engine's data.
+Lists::Snapshot Lists::Read(std::string_view bytes) {
+  // Bind the digest to the exact bridge format as well as the data.
+  const auto prefix = Prefix();
+  constexpr size_t versions_size = 2 * kVersionSize + 2;
+  if (bytes.size() <= 64 + prefix.size() + versions_size ||
+      bytes.substr(0, 64) !=
+          base::HexEncodeLower(crypto::hash::Sha256(bytes.substr(64))) ||
+      !bytes.substr(64).starts_with(prefix)) {
+    return {};
+  }
+  bytes.remove_prefix(64 + prefix.size());
+  ListVersions versions{
+      std::string(bytes.substr(0, kVersionSize)),
+      std::string(bytes.substr(kVersionSize + 1, kVersionSize))};
+  if (!ValidVersion(versions.easylist) || !ValidVersion(versions.privacy)) {
+    return {};
+  }
+  bytes.remove_prefix(versions_size);
+  auto engine = open_adblock::open_adblock_create_empty();
+  if (!open_adblock::open_adblock_deserialize(
+          *engine,
+          rust::Slice<const uint8_t>(
+              reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))) {
+    return {};
+  }
+  auto holder = MakeEngineHolder(std::move(engine));
+  VLOG(1) << "AdBlock: dat_bytes=" << bytes.size() << " regex_program_bytes="
+          << open_adblock::open_adblock_regex_program_memory_usage(
+                 *holder->engine);
+  return {std::move(holder), std::move(versions)};
+}
 
 Lists::Lists(Profile* profile)
     : profile_(profile),
@@ -134,7 +159,7 @@ Lists::~Lists() = default;
 
 base::CallbackListSubscription Lists::Subscribe(
     scoped_refptr<Matcher> matcher) {
-  if (engine_) {
+  if (loaded_) {
     Install(matcher, engine_);
   } else {
     AdBlockMatcherTaskRunner()->PostTask(
@@ -146,6 +171,9 @@ base::CallbackListSubscription Lists::Subscribe(
 
 void Lists::Start() {
   if (started_) {
+    if (std::exchange(waiting_, false)) {
+      Fetch();
+    }
     return;
   }
   started_ = true;
@@ -159,32 +187,37 @@ Lists::Snapshot Lists::Load(base::FilePath path, bool local) {
   base::File::Info info;
   if (base::GetFileInfo(path, &info)) {
     if (base::ReadFileToStringWithMaxSize(path, &bytes, kCacheLimit)) {
-      if (auto engine = ReadEngine(bytes)) {
-        return {std::move(engine), info.last_modified};
+      auto cached = Read(bytes);
+      const ListVersions bundled{kBundledEasyList, kBundledPrivacy};
+      if (cached.engine && (local || !cached.versions.IsOlderThan(bundled))) {
+        cached.checked = info.last_modified;
+        return cached;
       }
     }
-    LOG(ERROR) << "AdBlock: invalid cached engine";
+    LOG(ERROR) << "AdBlock: cached engine is invalid or older than ours";
   }
   if (local) {
     return {};
   }
   bytes = ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
       IDR_OPEN_ADBLOCK);
-  auto engine = ReadEngine(bytes);
-  if (!engine) {
+  auto bundled = Read(bytes);
+  if (!bundled.engine) {
     LOG(ERROR) << "AdBlock: invalid bundled engine";
   }
-  return {std::move(engine), base::Time()};
+  DCHECK_EQ(bundled.versions.easylist, kBundledEasyList);
+  DCHECK_EQ(bundled.versions.privacy, kBundledPrivacy);
+  return bundled;
 }
 
 void Lists::Loaded(Snapshot snapshot) {
-  if (snapshot.engine || !local_) {
-    Publish(std::move(snapshot.engine));
-  }
   // Give first paint priority. An overdue cache and a new install both check
   // once after startup. The loopback fixture gets one attempt per launch.
   auto delay = std::clamp(snapshot.checked + kInterval - base::Time::Now(),
                           base::Seconds(60), kInterval);
+  if (snapshot.engine || !local_) {
+    Publish(std::move(snapshot));
+  }
   timer_.Start(FROM_HERE, local_ ? base::TimeDelta() : delay, this,
                &Lists::Fetch);
 }
@@ -204,9 +237,9 @@ void Lists::Fetch() {
       setting: "Block ads and trackers"
       policy_exception_justification: "No enterprise policy."
     })");
-  if (!Service::Get(profile_)->IsEnabled()) {
+  if (!Service::Get(profile_)->MayDownloadLists()) {
     easylist_.clear();
-    timer_.Start(FROM_HERE, base::Hours(6), this, &Lists::Fetch);
+    waiting_ = true;  // Start() goes on.
     return;
   }
   auto request = std::make_unique<network::ResourceRequest>();
@@ -244,22 +277,31 @@ void Lists::Received(std::optional<std::string> body) {
   }
   AdBlockBuildTaskRunner()->PostTaskAndReplyWithResult(
       FROM_HERE,
-      base::BindOnce(&Build, path_, local_, std::move(easylist_),
+      base::BindOnce(&Build, path_, local_, versions_, std::move(easylist_),
                      std::move(*body)),
       base::BindOnce(&Lists::Updated, weak_.GetWeakPtr()));
 }
 
 Lists::Snapshot Lists::Build(base::FilePath path,
                              bool local,
+                             ListVersions in_use,
                              std::string easylist,
                              std::string privacy) {
-  if (!ValidList(easylist, "\n! Title: EasyList\n", local) ||
-      !ValidList(privacy, "\n! Title: EasyPrivacy\n", local)) {
+  const ListVersions versions{
+      CheckList(easylist, "\n! Title: EasyList\n", local),
+      CheckList(privacy, "\n! Title: EasyPrivacy\n", local)};
+  if (versions.easylist.empty() || versions.privacy.empty()) {
+    return {};
+  }
+  // A stale mirror or a replayed file must not bring old rules back.
+  if (versions.IsOlderThan(in_use)) {
+    LOG(WARNING) << "AdBlock: refused lists older than the ones in use";
     return {};
   }
   // Release the parser and its inputs before allocating the engine that
   // will serve requests. The previous engine stays live through this swap.
-  std::string bytes = Prefix();
+  std::string bytes = base::StrCat(
+      {Prefix(), versions.easylist, " ", versions.privacy, "\n"});
   {
     rust::Vec<rust::String> texts;
     texts.push_back(rust::String::lossy(easylist));
@@ -281,30 +323,33 @@ Lists::Snapshot Lists::Build(base::FilePath path,
     bytes.insert(0, base::HexEncodeLower(crypto::hash::Sha256(bytes)));
   }
   // Publish only the very engine that a restart would read.
-  auto engine = ReadEngine(bytes);
-  if (!engine || !base::ImportantFileWriter::WriteFileAtomically(path, bytes)) {
+  auto built = Read(bytes);
+  if (!built.engine ||
+      !base::ImportantFileWriter::WriteFileAtomically(path, bytes)) {
     return {};
   }
-  return {std::move(engine), base::Time::Now()};
+  return built;
 }
 
 void Lists::Updated(Snapshot snapshot) {
   easylist_.clear();
   bool success = !!snapshot.engine;
   if (success) {
-    Publish(std::move(snapshot.engine));
+    Publish(std::move(snapshot));
   } else {
     LOG(WARNING) << "AdBlock: list update failed, keeping current rules";
     if (!engine_) {
-      Publish(nullptr);
+      Publish({});
     }
   }
   timer_.Start(FROM_HERE, success ? kInterval : base::Hours(6), this,
                &Lists::Fetch);
 }
 
-void Lists::Publish(std::shared_ptr<const EngineHolder> engine) {
-  engine_ = std::move(engine);
+void Lists::Publish(Snapshot snapshot) {
+  loaded_ = true;
+  engine_ = std::move(snapshot.engine);
+  versions_ = std::move(snapshot.versions);
   changed_.Notify(engine_);
 }
 

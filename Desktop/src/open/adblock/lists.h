@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "base/callback_list.h"
 #include "base/files/file_path.h"
@@ -24,6 +25,16 @@ class SimpleURLLoader;
 
 namespace open_desktop::adblock {
 
+// The `! Version:` of each list: twelve digits, so text order is time order.
+struct ListVersions {
+  // Whether either list is older than in |other|.
+  bool IsOlderThan(const ListVersions& other) const {
+    return easylist < other.easylist || privacy < other.privacy;
+  }
+  std::string easylist;
+  std::string privacy;
+};
+
 class Lists {
  public:
   explicit Lists(Profile* profile);
@@ -33,22 +44,29 @@ class Lists {
 
  private:
   struct Snapshot;
+  static Snapshot Read(std::string_view bytes);
   static Snapshot Load(base::FilePath path, bool local);
   static Snapshot Build(base::FilePath path,
                         bool local,
+                        ListVersions in_use,
                         std::string easylist,
                         std::string privacy);
   void Loaded(Snapshot snapshot);
   void Fetch();
   void Received(std::optional<std::string> body);
   void Updated(Snapshot snapshot);
-  void Publish(std::shared_ptr<const EngineHolder> engine);
+  void Publish(Snapshot snapshot);
 
   const raw_ptr<Profile> profile_;
   const GURL source_;
   const bool local_;
   const base::FilePath path_;
   bool started_ = false;
+  // The first read has ended, maybe without an engine.
+  bool loaded_ = false;
+  // A list check is due, but blocking is off or the setup still asks.
+  bool waiting_ = false;
+  ListVersions versions_;
   std::shared_ptr<const EngineHolder> engine_;
   base::RepeatingCallbackList<void(std::shared_ptr<const EngineHolder>)>
       changed_;

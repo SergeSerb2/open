@@ -4,6 +4,7 @@
 
 #include "open/adblock/service.h"
 
+#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/values.h"
@@ -21,7 +22,10 @@
 namespace open_desktop::adblock {
 namespace {
 
-constexpr char kExceptions[] = "open.adblock.exceptions";
+// The setup is going to ask about blocking, or was closed before the answer.
+// The answer, or a click on the switch in Settings, gives kEnabled a value.
+constexpr char kAsks[] = "open.adblock.asks";
+constexpr char kWelcomeSeen[] = "open.welcome.seen";
 
 class Factory final : public ProfileKeyedServiceFactory {
  public:
@@ -46,6 +50,7 @@ class Factory final : public ProfileKeyedServiceFactory {
       user_prefs::PrefRegistrySyncable* registry) override {
     registry->RegisterBooleanPref(kEnabled, true);
     registry->RegisterListPref(kExceptions);
+    registry->RegisterBooleanPref(kAsks, false);
   }
 
   std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
@@ -67,6 +72,14 @@ Service* Service::Get(content::BrowserContext* context) {
 Service::Service(Profile* profile)
     : profile_(profile), matcher_(base::MakeRefCounted<Matcher>()) {
   if (!profile_->IsOffTheRecord()) {
+    // Panels::MaybeWelcome shows the setup on the same condition. It runs
+    // after the first window, which can be later than the first list check.
+    auto* prefs = profile_->GetPrefs();
+    if (!prefs->GetBoolean(kWelcomeSeen) &&
+        (prefs->HasPrefPath(kWelcomeSeen) ||
+         !base::CommandLine::ForCurrentProcess()->HasSwitch("no-first-run"))) {
+      prefs->SetBoolean(kAsks, true);
+    }
     lists_ = std::make_unique<Lists>(profile_);
   }
   auto* owner = lists_ ? this : Get(profile_->GetOriginalProfile());
@@ -94,6 +107,12 @@ void Service::Shutdown() {
 
 bool Service::IsEnabled() const {
   return profile_->GetPrefs()->GetBoolean(kEnabled);
+}
+
+bool Service::MayDownloadLists() const {
+  const auto* prefs = profile_->GetPrefs();
+  return IsEnabled() &&
+         (!prefs->GetBoolean(kAsks) || prefs->HasPrefPath(kEnabled));
 }
 
 void Service::UpdateEnabled() {
@@ -129,6 +148,11 @@ void Service::ResetFactories() {
 
 bool Service::IsExcludedOnUi(std::string_view host) const {
   return HostIsExcluded(exclusions_, host);
+}
+
+bool Service::BlocksOn(const GURL& url) const {
+  return IsEnabled() && url.SchemeIsHTTPOrHTTPS() &&
+         !IsExcludedOnUi(url.host());
 }
 
 void Service::SetSiteEnabled(content::WebContents* contents, bool enabled) {
