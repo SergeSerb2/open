@@ -10,7 +10,18 @@ std::string_view AdBlockClassIdObserverScript() {
   return R"JS((() => {
   'use strict';
   const binding = globalThis.__openAdBlock;
-  const root = document.documentElement;
+  // A form or an image can put its own name over a property of a form or of
+  // the document (<input name="id">). Read through the prototypes of this
+  // world: the page cannot reach them.
+  const getter = (type, name) => {
+    const get = Object.getOwnPropertyDescriptor(type.prototype, name).get;
+    return target => get.call(target);
+  };
+  const classesOf = getter(Element, 'classList');
+  const idOf = getter(Element, 'id');
+  const typeOf = getter(Node, 'nodeType');
+  const walk = Document.prototype.createTreeWalker.bind(document);
+  const root = getter(Document, 'documentElement')(document);
   if (!binding || !root) return;
   const seenClasses = new Set();
   const seenIds = new Set();
@@ -55,20 +66,21 @@ std::string_view AdBlockClassIdObserverScript() {
   };
   const scan = (element, subtree) => ({
     element, classIndex: 0, phase: 0,
-    walker: subtree ? document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT) : null
+    walker: subtree ? walk(element, NodeFilter.SHOW_ELEMENT) : null
   });
   const collectElement = (state, budget) => {
     if (!state.phase) {
       if (!spend(budget)) return false;
       state.phase = 1;
     }
-    while (state.classIndex < state.element.classList.length) {
+    const list = classesOf(state.element);
+    while (state.classIndex < list.length) {
       if (!spend(budget)) return false;
-      add(state.element.classList[state.classIndex++], seenClasses, classes);
+      add(list[state.classIndex++], seenClasses, classes);
       if (!collecting) return false;
     }
     if (!spend(budget)) return false;
-    add(state.element.id, seenIds, ids);
+    add(idOf(state.element), seenIds, ids);
     return collecting;
   };
   const flush = () => {
@@ -77,10 +89,12 @@ std::string_view AdBlockClassIdObserverScript() {
     const nextIds = ids.slice(idOffset, idOffset + 500 - nextClasses.length);
     let result = 1;
     if (nextClasses.length + nextIds.length) {
+      // The number of tokens taken, classes first. The rest goes next time.
       result = binding.report(nextClasses, nextIds);
       if (result > 0) {
-        classOffset += nextClasses.length;
-        idOffset += nextIds.length;
+        const taken = Math.min(result, nextClasses.length);
+        classOffset += taken;
+        idOffset += result - taken;
       }
     }
     if (result < 0) {
@@ -126,7 +140,7 @@ std::string_view AdBlockClassIdObserverScript() {
         active = scan(record.target, false);
       } else if (head.nodeIndex < record.addedNodes.length) {
         const node = record.addedNodes[head.nodeIndex++];
-        if (node.nodeType === Node.ELEMENT_NODE) active = scan(node, true);
+        if (typeOf(node) === Node.ELEMENT_NODE) active = scan(node, true);
       } else {
         ++head.recordIndex;
         head.nodeIndex = 0;

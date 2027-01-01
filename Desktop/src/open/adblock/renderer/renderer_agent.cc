@@ -34,6 +34,8 @@ namespace {
 
 constexpr uint32_t kMaxGenericSheets = 64;
 constexpr uint32_t kMaxTokens = 500;
+// What the browser takes in one call, classes and ids together.
+constexpr size_t kMaxTokenBytes = 256 * 1024;
 
 struct CosmeticsPipe {
   CosmeticsPipe() {
@@ -49,10 +51,13 @@ CosmeticsPipe& Pipe() {
 }
 
 // Avoid converting an unbounded JavaScript array before applying the cap.
+// Stops at the first token over |bytes_left| and sets |count| to the number
+// of tokens before it.
 std::vector<std::string> ReadTokens(v8::Isolate* isolate,
                                     v8::Local<v8::Context> context,
                                     v8::Local<v8::Array> array,
-                                    uint32_t count) {
+                                    uint32_t& count,
+                                    size_t& bytes_left) {
   std::vector<std::string> tokens;
   for (uint32_t i = 0; i < count; ++i) {
     v8::Local<v8::Value> value;
@@ -63,6 +68,11 @@ std::vector<std::string> ReadTokens(v8::Isolate* isolate,
     std::string token;
     if (gin::ConvertFromV8(isolate, value, &token) && !token.empty() &&
         token.size() <= 2048) {
+      if (token.size() > bytes_left) {
+        count = i;
+        break;
+      }
+      bytes_left -= token.size();
       tokens.push_back(std::move(token));
     }
   }
@@ -305,19 +315,25 @@ void RendererAgent::Report(gin::Arguments* args) {
   const auto class_array = class_value.As<v8::Array>();
   const auto id_array = id_value.As<v8::Array>();
   auto context = args->isolate()->GetCurrentContext();
-  const uint32_t class_count = std::min(class_array->Length(), kMaxTokens);
-  const uint32_t id_count =
-      std::min(id_array->Length(), kMaxTokens - class_count);
+  const uint32_t all_classes = std::min(class_array->Length(), kMaxTokens);
+  uint32_t class_count = all_classes;
+  uint32_t id_count = std::min(id_array->Length(), kMaxTokens - class_count);
+  size_t bytes_left = kMaxTokenBytes;
   // Array getters can execute script and detach the frame. Do not read
   // another member after either conversion unless this document survived.
   const auto alive = weak_ptr_factory_.GetWeakPtr();
   const auto epoch = document_epoch_;
-  auto classes = ReadTokens(args->isolate(), context, class_array, class_count);
+  auto classes = ReadTokens(args->isolate(), context, class_array, class_count,
+                            bytes_left);
   if (!alive || epoch != document_epoch_) {
     args->Return(-1);
     return;
   }
-  auto ids = ReadTokens(args->isolate(), context, id_array, id_count);
+  if (class_count < all_classes) {
+    id_count = 0;  // Classes go first; the script counts on it.
+  }
+  auto ids =
+      ReadTokens(args->isolate(), context, id_array, id_count, bytes_left);
   if (!alive || epoch != document_epoch_) {
     args->Return(-1);
     return;
@@ -325,7 +341,7 @@ void RendererAgent::Report(gin::Arguments* args) {
   if (classes.empty() && ids.empty()) {
     VLOG(1) << "AdBlock: report empty after token filter classes="
             << class_count << " ids=" << id_count;
-    args->Return(1);
+    args->Return(static_cast<int>(class_count + id_count));
     return;
   }
   // A getter can also report recursively and reserve the remaining slots.
@@ -341,7 +357,7 @@ void RendererAgent::Report(gin::Arguments* args) {
       top_origin_, classes, ids, cosmetics_->exceptions,
       base::BindOnce(&RendererAgent::OnGenericSelectors,
                      weak_ptr_factory_.GetWeakPtr(), document_epoch_));
-  args->Return(1);
+  args->Return(static_cast<int>(class_count + id_count));
 }
 
 void RendererAgent::OnGenericSelectors(
