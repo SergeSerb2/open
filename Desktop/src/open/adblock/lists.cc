@@ -204,6 +204,7 @@ Lists::Snapshot Lists::Load(base::FilePath path, bool local) {
   auto bundled = Read(bytes);
   if (!bundled.engine) {
     LOG(ERROR) << "AdBlock: invalid bundled engine";
+    return bundled;
   }
   DCHECK_EQ(bundled.versions.easylist, kBundledEasyList);
   DCHECK_EQ(bundled.versions.privacy, kBundledPrivacy);

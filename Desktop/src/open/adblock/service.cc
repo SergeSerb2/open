@@ -76,12 +76,11 @@ Service::Service(Profile* profile)
     // after the first window, which can be later than the first list check.
     // The setup never comes back, so a start without it asks nothing.
     auto* prefs = profile_->GetPrefs();
-    prefs->SetBoolean(
-        kAsks,
-        !prefs->GetBoolean(kWelcomeSeen) &&
-            (prefs->HasPrefPath(kWelcomeSeen) ||
-             !base::CommandLine::ForCurrentProcess()->HasSwitch(
-                 "no-first-run")));
+    const auto* command = base::CommandLine::ForCurrentProcess();
+    prefs->SetBoolean(kAsks, !prefs->GetBoolean(kWelcomeSeen) &&
+                                 !command->HasSwitch("kiosk") &&
+                                 (prefs->HasPrefPath(kWelcomeSeen) ||
+                                  !command->HasSwitch("no-first-run")));
     lists_ = std::make_unique<Lists>(profile_);
   }
   auto* owner = lists_ ? this : Get(profile_->GetOriginalProfile());

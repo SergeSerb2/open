@@ -281,29 +281,29 @@ def exercise(b: OpenBackend, pages: Pages, root: Path):
     frames(window, True)
     print("PASS blocked frames and images collapse, sandboxed and inherited origins have a site")
 
-    tab = visit(window, "/sandboxed")
-    sandboxed(tab, True)
+    sandbox_tab = visit(window, "/sandboxed")
+    sandboxed(sandbox_tab, True)
     for enabled in (False, True):
         loads = pages.hits.count(("fixture.test", "/sandboxed", ""))
-        open_site(b, window, tab)
-        site_click(b, window, tab, "#adblock")
+        open_site(b, window, sandbox_tab)
+        site_click(b, window, sandbox_tab, "#adblock")
         wait_until(lambda: pages.hits.count(("fixture.test", "/sandboxed", "")) > loads, what="sandboxed page reload")
-        b.wait_for_load(tab, expected_url=pages.origin + "/sandboxed")
-        sandboxed(tab, enabled)
+        b.wait_for_load(sandbox_tab, expected_url=pages.origin + "/sandboxed")
+        sandboxed(sandbox_tab, enabled)
     print("PASS the site switch works on a page with a CSP sandbox header")
 
     def blocked():
         return call("site_control.state", window=window)["blocked_count"]
 
-    tab = visit(window, "/counted")
+    counted_tab = visit(window, "/counted")
     wait_until(lambda: blocked() == 1, what="one blocked image")
-    read(tab, "void (location.href = '/quiet')")
-    b.wait_for_load(tab, expected_url=pages.origin + "/quiet")
+    read(counted_tab, "void (location.href = '/quiet')")
+    b.wait_for_load(counted_tab, expected_url=pages.origin + "/quiet")
     time.sleep(.5)  # Late stops of the old page arrive within 100 ms.
     assert blocked() == 0, blocked()
-    read(tab, "void history.back()")
-    b.wait_for_load(tab, expected_url=pages.origin + "/counted")
-    assert read(tab, "document.body.dataset.persisted") == "true", "not from the back/forward cache"
+    read(counted_tab, "void history.back()")
+    b.wait_for_load(counted_tab, expected_url=pages.origin + "/counted")
+    assert read(counted_tab, "document.body.dataset.persisted") == "true", "not from the back/forward cache"
     assert pages.hits.count(("fixture.test", "/counted", "")) == 1
     assert blocked() in (1, 2), blocked()
     print("PASS counts stay with their page over back/forward")
@@ -315,6 +315,7 @@ def exercise(b: OpenBackend, pages: Pages, root: Path):
     check(private, private_tab, True)
     assert len(pages.list_headers) == 2
     call("window.close", window=private)
+    call("tab.activate", window=window, tab=tab)
     toggle(window, tab, False)
     b.quit()
     pages.broken = True

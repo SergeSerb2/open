@@ -32,6 +32,8 @@ Early Hints are a gap: Chromium makes their network factory without asking
 the embedder (`navigation_request.cc`, "Support DevTools instrumentation and
 extension's WebRequest API"). A site that sends a 103 preload can contact a
 tracker. The later request of the page for the same file is blocked.
+Frames and workers that a prerendered page made before it was shown keep
+blocking, but their later stops are missing from the count.
 
 ## Build inputs
 

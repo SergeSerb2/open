@@ -52,10 +52,11 @@ void TabHelper::AddStopsForPage(content::GlobalRenderFrameHostId main_frame_id,
 
 // static
 void TabHelper::AddStops(content::RenderFrameHost* frame, int blocked) {
-  auto& page = frame->GetOutermostMainFrame()->GetPage();
+  auto* main = frame->GetOutermostMainFrame();
+  auto& page = main->GetPage();
   PageState::GetOrCreateForPage(page)->blocked += blocked;
   if (page.IsPrimary()) {
-    GetOrCreate(content::WebContents::FromRenderFrameHost(frame))
+    GetOrCreate(content::WebContents::FromRenderFrameHost(main))
         ->changes_.Notify();
   }
 }
