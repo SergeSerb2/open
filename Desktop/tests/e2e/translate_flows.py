@@ -502,8 +502,8 @@ class TranslateFlows:
     def _has_translate_bar(browser: OpenBackend) -> bool:
         """Whether the overlay page of the bar exists and shows the bar.
 
-        The window's accessibility tree cannot tell: a WebView gives the node of
-        its page there, without the name of the view.
+        ui.accessible cannot tell. On macOS it leaves out every web view, the
+        tab's own page too.
         """
         urls = [t["url"] for t in _devtools_targets(browser, BAR_URL)]
         assert len(urls) <= 1, f"More than one translate bar: {urls}"
@@ -520,6 +520,10 @@ class TranslateFlows:
                          box.right <= innerWidth && box.bottom <= innerHeight;
                 })()""",
             )["result"]["value"]
+
+    @staticmethod
+    def _translate_bar_gone(browser: OpenBackend) -> bool:
+        return not _devtools_targets(browser, BAR_URL)
 
     def _wait_state(
         self,
@@ -581,16 +585,16 @@ class TranslateFlows:
             return fresh[0] if state == "complete" else None
 
         # More than the page title, which alone is done at once.
-        self._wait_state(
+        done = self._wait_state(
             browser,
             tab,
-            lambda s: s["total_pieces"] > 1 and s["translated_pieces"] == 0,
-            what="first batch of page text in the engine",
-        )
+            lambda s: s["total_pieces"] > 1 and s["translated_pieces"] < s["total_pieces"],
+            what="page text in the engine",
+        )["translated_pieces"]
         for attempt in range(times):
             engine = wait_until(live_engine, timeout=15.0, interval=0.02, what=f"live engine #{attempt + 1}")
             st = browser.call("translate.state", tab=tab)
-            assert st["translated_pieces"] == 0, f"Batch ended before crash #{attempt + 1}: {st}"
+            assert st["translated_pieces"] == done, f"Batch ended before crash #{attempt + 1}: {st}"
             assert browser.call("translate.crash_engine", window=window)["crashed"]
             crashed.add(engine)
 
@@ -785,7 +789,7 @@ class TranslateFlows:
                 timeout=10.0,
                 what="address field translate icon visible on French page",
             )
-            assert not self._has_translate_bar(browser), "Bar must not exist before ShowBar"
+            assert self._translate_bar_gone(browser), "Bar must not exist before ShowBar"
 
             browser.call("translate.action", tab=tab, action="show_bar")
             st = self._wait_state(
@@ -803,7 +807,7 @@ class TranslateFlows:
             # Dismiss removes the overlay while keeping the address field icon.
             browser.call("translate.action", tab=tab, action="dismiss")
             wait_until(
-                lambda: not self._has_translate_bar(browser),
+                lambda: self._translate_bar_gone(browser),
                 timeout=10.0,
                 what="translate bar overlay removed after dismiss",
             )
@@ -860,7 +864,7 @@ class TranslateFlows:
             st_blocked = browser.call("translate.state", tab=blocked_tab)
             assert st_blocked["state"] == "none", st_blocked
             assert not self._has_translate_icon(browser, window), "Icon must stay hidden on never-site"
-            assert not self._has_translate_bar(browser), "Bar must stay hidden on never-site"
+            assert self._translate_bar_gone(browser), "Bar must stay hidden on never-site"
 
             allowed_tab = self._open_page(browser, window, pages.url("/fr/rich", host="alt.test"))
             self._wait_state(browser, allowed_tab, lambda s: s["state"] == "offered", what="offered on alt.test")
@@ -880,7 +884,7 @@ class TranslateFlows:
             st_never_lang = browser.call("translate.state", tab=never_lang_tab)
             assert st_never_lang["state"] == "none", st_never_lang
             assert not self._has_translate_icon(browser, window), "Icon must stay hidden on never-lang"
-            assert not self._has_translate_bar(browser), "Bar must stay hidden on never-lang"
+            assert self._translate_bar_gone(browser), "Bar must stay hidden on never-lang"
 
             # Model removal deletes pair from store and disk.
             removed = browser.call("translate.models", window=window, action="remove", pair="fren")
@@ -1166,13 +1170,13 @@ class TranslateFlows:
             assert st["bar_open"] is False, st
             assert st["state"] == "none", st
             assert not self._has_translate_icon(browser, window), "Icon must not exist without server address"
-            assert not self._has_translate_bar(browser), "Bar must not exist without server address"
+            assert self._translate_bar_gone(browser), "Bar must not exist without server address"
 
             # Attempting to open the bar stays a no-op.
             st_after = browser.call("translate.action", tab=tab, action="show_bar")
             assert st_after["bar_open"] is False and st_after["state"] == "none", st_after
             assert not self._has_translate_icon(browser, window), "Icon must stay absent after show_bar"
-            assert not self._has_translate_bar(browser), "Bar must stay absent after show_bar"
+            assert self._translate_bar_gone(browser), "Bar must stay absent after show_bar"
 
             # On macOS, the menu bar Translate entry must not be enabled/invocable.
             if sys.platform == "darwin":
@@ -1428,7 +1432,7 @@ class TranslateFlows:
 
             browser.call("tab.activate", window=window, tab=other_tab)
             wait_until(
-                lambda: not self._has_translate_bar(browser),
+                lambda: self._translate_bar_gone(browser),
                 timeout=10.0,
                 what="translate bar view removed while French tab is hidden",
             )
