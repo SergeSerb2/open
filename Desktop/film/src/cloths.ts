@@ -44,7 +44,22 @@ export const SKY_SMALL = patch(lowSun(OUTSIDE), ['  vec3 lit = vec3(1.10, .95, .
   `  vec3 lit = mix(mix(mix(vec3(1.10, .95, .77), vec3(1.42, .74, .34), uEarly), vec3(.80, .77, .72), uNoon), vec3(1.50, .78, .30), uGold) * (1.06 * c.g)
       + mix(mix(mix(vec3(.21, .39, .72), vec3(.10, .23, .40), uEarly), vec3(.24, .42, .68), uNoon), vec3(.17, .22, .32), uGold) * (.14 + .66 * c.b);`],
   ['vec3(.115, .110, .215) * (.35 + .9 * c.g) + vec3(.030, .045, .115) * c.b', 'vec3(.070, .105, .200) * (.30 + .95 * c.g) + vec3(.012, .040, .105) * c.b']);
-export const SKY_LARGE = BACKDROP;
+// The clouds are drawn small and have hard outlines. Where there is an outline, the
+// picture is read along it, and not across it, so that it has no steps.
+export const SKY_LARGE = patch(BACKDROP, ['void main() {', `
+float tone(vec3 c) { return dot(c / (1. + c), vec3(.3, .6, .1)); }
+vec3 along(vec3 soft) {
+  vec2 t = 1. / vec2(textureSize(uBackdrop, 0));
+  float a = tone(texture(uBackdrop, vAt - t).rgb), b = tone(texture(uBackdrop, vAt + vec2(t.x, -t.y)).rgb), c = tone(texture(uBackdrop, vAt + vec2(-t.x, t.y)).rgb), d = tone(texture(uBackdrop, vAt + t).rgb);
+  float low = min(min(a, b), min(c, d)), high = max(max(a, b), max(c, d));
+  vec2 way = vec2(c + d - a - b, a + c - b - d);
+  way = clamp(way / (min(abs(way.x), abs(way.y)) + .004), -9., 9.) * t;
+  vec3 near = .5 * (texture(uBackdrop, vAt - way / 6.).rgb + texture(uBackdrop, vAt + way / 6.).rgb);
+  vec3 wide = .5 * near + .25 * (texture(uBackdrop, vAt - way * .5).rgb + texture(uBackdrop, vAt + way * .5).rgb);
+  float w = tone(wide);
+  return mix(soft, w < low || w > high ? near : wide, smoothstep(.012, .04, high - low));
+}
+void main() {`], ['  c *= .25;', '  c = along(c * .25);']);
 
 export const HULL_SKIN = patch(HULL_CLOTH, ['stain * uDaylight * behind * .16;', 'stain * uDaylight * behind * .62;']);
 

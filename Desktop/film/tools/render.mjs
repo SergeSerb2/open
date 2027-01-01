@@ -13,7 +13,7 @@ import {build, shared} from './kit.mjs';
 
 const {values: o, positionals: [pictures, target]} = parseArgs({allowPositionals: true, options: {
   cut: {type: 'string', default: 'film'}, size: {type: 'string', default: '960x540'}, frames: {type: 'string', default: '0-99999'}, every: {type: 'string', default: '1'}, list: {type: 'string'},
-  blur: {type: 'string', default: '0'}, rough: {type: 'boolean'}, png: {type: 'boolean'}, fine: {type: 'boolean'}, threads: {type: 'string', default: '5'}, load: {type: 'string', default: '10'}}});
+  blur: {type: 'string', default: '0'}, rough: {type: 'boolean'}, png: {type: 'boolean'}, fine: {type: 'boolean'}, sky: {type: 'string'}, threads: {type: 'string', default: '5'}, load: {type: 'string', default: '10'}}});
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '../src'), out = resolve(target), page = mkdtempSync(join(tmpdir(), 'open-film-'));
 mkdirSync(out, {recursive: true});
 await build({entryPoints: ['film.ts', 'film.css'].map(f => join(HERE, f)), bundle: true, format: 'iife', outdir: page, logLevel: 'warning', loader: {'.woff2': 'file'}, plugins: [shared]});
@@ -30,7 +30,7 @@ const server = await serve(page), [width, height] = o.size.split('x').map(Number
 const browser = await launch(`http://127.0.0.1:${server.port}/`, {flags: linux ? ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage'] : []});
 await wait(300);
 const names = ['morning', 'folder', 'calm', 'work', 'split', 'article', 'helper', 'french', 'english', 'crew', 'inn', 'strip', 'bar-0', 'bar-1', 'bar-2', 'bar-3', 'morning-side', 'folder-side'];
-const quality = {width, height, fine: !!o.fine, blur: Number(o.blur), sheet: o.fine ? [240, 144] : [192, 112], far: o.fine ? [160, 96] : [96, 64], sky: o.fine ? 1.5 : 2};
+const quality = {width, height, fine: !!o.fine, blur: Number(o.blur), sheet: o.fine ? [240, 144] : [192, 112], far: o.fine ? [160, 96] : [96, 64], sky: Number(o.sky) || (o.fine ? 1.5 : 2)};
 const busy = () => linux ? Number(readFileSync('/proc/loadavg', 'utf8').split(' ')[0]) : 0;
 const fail = message => {
   console.error(message, browser.errors.join('\n').slice(0, 3000));

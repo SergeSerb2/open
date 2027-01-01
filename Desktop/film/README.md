@@ -24,6 +24,8 @@ node Desktop/film/tools/motion.mjs short           # speed, change of speed, jum
 ```
 
 `--rough` skips the past of the cloth. It is fast and good for a look at a camera, but the folds are not those of the film.
+`--sky N` draws the clouds N times smaller than the picture (2, or 1.5 with `--fine`), and their outlines are made smooth after that. The previews at 1080p use 1.4.
+
 `--blur N` keeps the shutter open for N pictures in each frame. Without it, `fast` in `timeline.ts` decides: 4 to 8 where the camera is fast, 1 everywhere else; with `--fine` 16 and 4.
 The renderer waits while the machine is busy (load above 10).
 
