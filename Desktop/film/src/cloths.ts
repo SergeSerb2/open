@@ -72,7 +72,7 @@ void main() {
 }`;
 
 // The third number of a lean is the burner of that balloon.
-export const CREW_VERTEX = patch(FLEET_VERTEX, ['flat out vec3 vHue[3];', 'flat out vec3 vHue[3];\nflat out float vOwn;'], ['void main() {\n  for', 'void main() {\n  vOwn = uLeans[gl_InstanceID].z;\n  for']);
+export const CREW_VERTEX = patch(FLEET_VERTEX.replaceAll('aCell.x', '(aCell.x * uStride)').replace('layout(location = 0) in vec2 aCell;', 'layout(location = 0) in vec2 aCell;\nuniform float uStride;    // a far one needs fewer points'), ['flat out vec3 vHue[3];', 'flat out vec3 vHue[3];\nflat out float vOwn;'], ['void main() {\n  for', 'void main() {\n  vOwn = uLeans[gl_InstanceID].z;\n  for']);
 export const CREW_SKIN = patch(lowSun(FLEET_CLOTH), ['uniform float uTime;', `uniform float uTime;
 uniform sampler2D uClouds;
 uniform float uDrift;

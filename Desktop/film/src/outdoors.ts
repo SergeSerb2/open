@@ -46,6 +46,7 @@ export class Outdoors {
   private hull: Grid;
   private cap: Grid;
   private balloon: Grid;
+  private distant: Grid;
   private lines: Grid;
   private sheet: Grid;
   private cloth: Grid;
@@ -70,6 +71,7 @@ export class Outdoors {
     this.hull = device.grid(192, HEM + 96);
     this.cap = device.grid(96, 10);
     this.balloon = device.grid(FLEET_COLUMNS, FLEET_ROWS);
+    this.distant = device.grid(FLEET_COLUMNS / 3, FLEET_ROWS);
     this.lines = device.grid(8, 1);
     this.sheet = device.grid(...SAIL_CELLS);
     this.cloth = device.grid(48, 32);
@@ -140,11 +142,22 @@ export class Outdoors {
     device.draw(this.cap);
 
     const all = poses(m), lines: Array<[Vec, Vec, number, number]> = [];
-    for (let from = 0; from < crew.length; from += BATCH) {
-      const some = all.slice(from, from + BATCH), pad = <T>(list: T[], empty: T) => [...list, ...Array<T>(BATCH - list.length).fill(empty)];
-      p.crew.use({...common, uFleet: pad(some.map(b => [...b.at, b.turn]), [0, 0, -999, 0]).flat(), uLeans: pad(some.map(b => [Math.cos(b.lean), Math.sin(b.lean), b.own, 0]), [1, 0, 0, 0]).flat(),
-        uHues: pad(HUES.slice(from, from + BATCH), Array<number>(9).fill(0)).flat()});
-      device.draw(this.balloon, some.length);
+    // Only those that can be in the picture: each one has many thousand points.
+    const ahead = unit(sub(eye.look, eye.at)), aside = unit(cross(ahead, eye.up)), above = cross(aside, ahead), dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const seen = all.map((_, i) => i).filter(i => {
+      const d = sub(all[i]!.at, eye.at), deep = dot(d, ahead), room = 18 * Math.hypot(1, eye.tall * wide);
+      return all[i]!.at[2] > -110 && deep > -18 && Math.abs(dot(d, aside)) < deep * eye.tall * wide + room && Math.abs(dot(d, above)) < deep * eye.tall + room;
+    });
+    const isFar = (i: number) => this.small > 1.5 && dot(sub(all[i]!.at, eye.at), ahead) > 150;
+    const parts = [false, true].flatMap(distant => {
+      const ids = seen.filter(i => isFar(i) === distant);
+      return Array.from({length: Math.ceil(ids.length / BATCH)}, (_, k) => ({ids: ids.slice(k * BATCH, (k + 1) * BATCH), grid: distant ? this.distant : this.balloon, stride: distant ? 3 : 1}));
+    });
+    for (const {ids, grid, stride} of parts) {
+      const some = ids.map(i => all[i]!), pad = <T>(list: T[], empty: T) => [...list, ...Array<T>(BATCH - list.length).fill(empty)];
+      p.crew.use({...common, uStride: stride, uFleet: pad(some.map(b => [...b.at, b.turn]), [0, 0, -999, 0]).flat(), uLeans: pad(some.map(b => [Math.cos(b.lean), Math.sin(b.lean), b.own, 0]), [1, 0, 0, 0]).flat(),
+        uHues: pad(ids.map(i => HUES[i]!), Array<number>(9).fill(0)).flat()});
+      device.draw(grid, some.length);
     }
     all.forEach(b => b.at[2] > -110 && Math.hypot(...sub(b.at, eye.at)) < 260 && ropes(b).forEach(([a, c]) => lines.push([a, c, .13, 0])));
 
