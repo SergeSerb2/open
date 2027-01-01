@@ -112,6 +112,13 @@ export function poses(m: Moment): Pose[] {
       const [before, after] = [(m.tallCut ? b.tall : undefined) ?? b.long ?? 2.2].flat() as [number, number?];
       up = m.passers && gone > -before && gone < (after ?? before) ? 1 : 0;
     }
+    // In the wide picture these two would stand behind the words of two shots. They
+    // go to another place while the page or the edge of the picture hides them.
+    if (!m.tallCut && b === near[4]) {
+      z += 37 * smooth(11.54, 11.62, m.bar) * (1 - smooth(14.7, 16.6, m.bar));
+    } else if (!m.tallCut && b === near[3]) {
+      x += 60 * smooth(12.6, 12.9, m.bar) * (1 - smooth(15.3, 15.8, m.bar));
+    }
     const float = Math.sin(m.time * .4 + i * 1.7);
     return {at: [x, y, z - (1 - up) * (1 - up) * Math.max(90, z + 66) - (up <= 0 ? 400 : 0) + .5 * float - m.rise], turn: b.turn + .06 * Math.sin(m.time * .3 + i), lean: b.lean + .025 * Math.sin(m.time * .5 + i),
       own: b === HELPER ? m.ask : clamp(.12 + 1.1 * Math.max(0, Math.sin(m.time * .9 + i * 2.4)) ** 6)};
