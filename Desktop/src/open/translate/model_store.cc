@@ -1277,7 +1277,10 @@ void TranslateModelStore::OnManifestSigFetched(
   // Cache verified manifest on disk for regular profiles only.
   if (!IsOffTheRecord() && !regular_root_.empty()) {
     base::ThreadPool::PostTask(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+        // The saved serial keeps an older signed list out after a restart.
+        FROM_HERE,
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
         base::BindOnce(&SaveCachedManifestOnPool, regular_root_,
                        std::move(manifest_body), std::move(*sig_body),
                        manifest_fetched_at_));

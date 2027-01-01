@@ -58,7 +58,7 @@ import pack_models  # noqa: E402
 
 DEFAULT_MODELS_CANDIDATES = (
     REPO_ROOT / ".re" / "translate",
-    Path("/home/serge/.t3/worktrees/open/t3-0f6d33dc-1aacc657a8b5421f/.re/translate"),
+    Path.home() / ".cache/open-desktop/translate-proof",
 )
 
 FORBIDDEN_CDN_HEADERS = frozenset({"cookie", "referer", "origin", "authorization", "x-client-data"})

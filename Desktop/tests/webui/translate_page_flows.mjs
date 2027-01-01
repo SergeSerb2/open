@@ -12,14 +12,13 @@ import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {createReadStream, existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {tmpdir} from 'node:os';
+import {homedir, tmpdir} from 'node:os';
 import {extname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const kRepoWebui = fileURLToPath(new URL('../../webui', import.meta.url));
 const kPageTs = join(kRepoWebui, 'translate/page.ts');
-const kDefaultProofDir =
-    '/home/serge/.t3/worktrees/open/t3-0f6d33dc-1aacc657a8b5421f/.re/translate';
+const kDefaultProofDir = join(homedir(), '.cache/open-desktop/translate-proof');
 const kProofDir = process.env.TRANSLATE_PROOF_DIR ?? kDefaultProofDir;
 const kChrome = process.env.CHROME ??
     '/home/serge/.cache/open-desktop/cft/160.0.8195.19/chrome-linux-arm64/chrome';
