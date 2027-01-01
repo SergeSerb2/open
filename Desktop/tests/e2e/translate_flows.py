@@ -423,12 +423,15 @@ class TranslateFlows:
         initial_serial: int = 1,
         pre_launch_setup: Any = None,
         extra_switches: list[str] | None = None,
+        devtools: bool = False,
     ):
         fixtures = FixtureServer()
         pages = TranslateFixtureServer()
         proxy = RecordingProxy()
         cdn = MockModelCdn(self.models_dir, initial_serial=initial_serial) if with_cdn else None
-        extra_args = [*HEADLESS, *proxy.args, "--remote-debugging-port=0"]
+        extra_args = [*HEADLESS, *proxy.args]
+        if devtools:
+            extra_args.append("--remote-debugging-port=0")
         if cdn is not None:
             extra_args.extend(cdn.switches)
         if extra_switches:
@@ -442,10 +445,12 @@ class TranslateFlows:
         last_proc: list[Any] = [None]
         orig_quit = browser.quit
 
-        def checked_quit(*args: Any, **kwargs: Any) -> None:
+        def checked_quit() -> None:
             proc = browser._proc
             last_proc[0] = proc
-            orig_quit(*args, **kwargs)
+            # On headless Mac the remote debugging server keeps the process
+            # alive after app.quit. Ask that server to close the browser.
+            orig_quit(via_devtools=devtools and sys.platform == "darwin")
             assert proc is not None and proc.returncode == 0, (
                 f"Browser exited with non-zero code {proc.returncode if proc else None}"
             )
@@ -780,7 +785,7 @@ class TranslateFlows:
 
     # 4. PLAN.md §5.4: Bar, pre-download exact size, Always/Never prefs across restart, remove
     def check_bar_download_prefs(self) -> None:
-        with self.session("bar_download_prefs") as (browser, pages, window, cdn, _proxy):
+        with self.session("bar_download_prefs", devtools=True) as (browser, pages, window, cdn, _proxy):
             exp_comp, exp_uncomp = cdn.pair_sizes("fren")
             tab = self._open_page(browser, window, pages.url("/fr/rich"))
             self._wait_state(browser, tab, lambda s: s["detected_lang"] == "fr", what="CLD3 fr detection")
@@ -852,6 +857,13 @@ class TranslateFlows:
             # Never translate this site persists across restart (blocks fixture.test, allows alt.test).
             browser.call("translate.action", tab=tab2, action="set_always_lang", enabled=False)
             browser.call("translate.action", tab=tab2, action="set_never_site", enabled=True)
+            assert browser.call("translate.action", tab=tab2, action="show_original")["state"] == "offered"
+            browser.call("translate.action", tab=tab2, action="dismiss")
+            wait_until(
+                lambda: not self._has_translate_icon(browser, window),
+                timeout=10.0,
+                what="icon hidden after never-site and dismiss",
+            )
             browser.quit()
             browser.relaunch()
             window = wait_until(
@@ -1010,7 +1022,7 @@ class TranslateFlows:
 
     # 9. Engine crash: single auto-retry succeeds; double crash fails with engine_crashed; next request recovers
     def check_engine_crash(self) -> None:
-        with self.session("engine_crash") as (browser, pages, window, _cdn, _proxy):
+        with self.session("engine_crash", devtools=True) as (browser, pages, window, _cdn, _proxy):
             warm = self._open_page(browser, window, pages.url("/fr/rich"))
             self._wait_state(browser, warm, lambda s: s["detected_lang"] == "fr", what="warm detection")
             self._translate_tab_with_download(browser, warm)
@@ -1159,7 +1171,7 @@ class TranslateFlows:
 
     # 12. No server address => feature hidden, no icon/bar, no menu entry, zero requests
     def check_no_server_address(self) -> None:
-        with self.session("no_server_address", with_cdn=False) as (browser, pages, window, _cdn, proxy):
+        with self.session("no_server_address", with_cdn=False, devtools=True) as (browser, pages, window, _cdn, proxy):
             proxy.hosts.clear()
             tab = self._open_page(browser, window, pages.url("/fr/rich"))
             time.sleep(2.0)
@@ -1287,7 +1299,7 @@ class TranslateFlows:
 
     # 18. Retry and language change after a failure revert first and leave "translating"
     def check_retry_after_failure(self) -> None:
-        with self.session("retry_after_failure") as (browser, pages, window, _cdn, _proxy):
+        with self.session("retry_after_failure", devtools=True) as (browser, pages, window, _cdn, _proxy):
             warm = self._open_page(browser, window, pages.url("/fr/rich"))
             self._wait_state(browser, warm, lambda s: s["detected_lang"] == "fr", what="warm fr")
             self._translate_tab_with_download(browser, warm)
@@ -1404,7 +1416,7 @@ class TranslateFlows:
 
     # 14. Tab switch hides only the view; download/translation continue and bar returns on tab return
     def check_tab_switch_preserves_bar(self) -> None:
-        with self.session("tab_switch_preserves_bar") as (browser, pages, window, cdn, _proxy):
+        with self.session("tab_switch_preserves_bar", devtools=True) as (browser, pages, window, cdn, _proxy):
             other_tab = self._open_page(browser, window, pages.url("/en/plain"))
             fr_tab = self._open_page(browser, window, pages.url("/fr/rich"))
             self._wait_state(browser, fr_tab, lambda s: s["detected_lang"] == "fr", what="fr detection")

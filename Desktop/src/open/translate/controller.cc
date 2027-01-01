@@ -640,7 +640,16 @@ void TranslateController::Dismiss() {
   if (state_ == mojom::TranslateState::kOffered ||
       state_ == mojom::TranslateState::kNeedsDownload ||
       (state_ == mojom::TranslateState::kFailed && !has_applied_translations_)) {
-    state_ = mojom::TranslateState::kNone;
+    // The address field icon follows the state. Keep the offer, so the person
+    // can open the bar again, unless they just asked for no more offers.
+    Profile* profile = GetProfile();
+    const bool offer = !detected_lang_.empty() &&
+                       !HasNeverLanguage(profile, detected_lang_) &&
+                       !HasNeverSite(profile, CurrentPageHost());
+    state_ = offer ? mojom::TranslateState::kOffered
+                   : mojom::TranslateState::kNone;
+    error_code_ = mojom::TranslateErrorCode::kNone;
+    error_message_.clear();
   }
   if (web_contents()) {
     for (Observer& observer : observers_) {
