@@ -585,6 +585,15 @@ export const actions: SidebarActions = {
     }
     update();
   },
+  selectRange(ids, additive) {
+    const selected = new Set(ids);
+    for (const item of everyTab()) {
+      updateTab(item.id, current => ({
+        ...current, multiselected: current.active || selected.has(current.id) || (additive && current.multiselected),
+      }));
+    }
+    update();
+  },
   close(id) {
     updateTab(id, () => null);
     update();

@@ -813,6 +813,35 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
     }
   }, true);
 
+  // A toggled-off row is still the next range anchor. Chromium itself
+  // requires its anchor to be a member of the selection.
+  let rangeAnchor = "";
+  function activateRow(id: string, event: MouseEvent | KeyboardEvent): void {
+    const accel = accelHeld(event);
+    if (event.altKey) {
+      actions.activate(id, true);
+    } else if (!event.shiftKey) {
+      rangeAnchor = id;
+      actions.activate(id, false, accel);
+    } else {
+      // The pager also keeps the other Spaces and Essentials groups mounted.
+      const rows = [...pager.element.querySelectorAll<HTMLElement>('[data-open="tab"]')]
+          .filter(row => !row.closest('[inert], [data-open="folder"][collapsed]'));
+      const ids = rows.map(row => row.dataset["id"]!);
+      const end = ids.indexOf(id);
+      if (end < 0) {
+        return;
+      }
+      let start = ids.indexOf(rangeAnchor);
+      if (start < 0) {
+        start = rows.findIndex(row => row.getAttribute("aria-selected") === "true");
+      }
+      const range = start < 0 ? [id] : start <= end ?
+          ids.slice(start, end + 1) : ids.slice(end, start + 1).reverse();
+      actions.selectRange(range, accel);
+    }
+  }
+
   // Every action is a button (the folder label is role="button"); a click
   // elsewhere on a tab row activates the tab.
   sidebar.addEventListener("click", event => {
@@ -867,7 +896,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
         return;
     }
     if (tabId) {
-      actions.activate(tabId, event.altKey, accelHeld(event));
+      activateRow(tabId, event);
     }
   });
 
@@ -889,7 +918,7 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
     }
     if (target.matches('[data-open="tab"]')) {
       event.preventDefault();
-      actions.activate(target.dataset["id"]!);
+      activateRow(target.dataset["id"]!, event);
     } else if (target.matches('[data-open="folder-label"]')) {
       event.preventDefault();
       hideFolderPreview();
@@ -953,6 +982,9 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
   function draw(model: SidebarModel): void {
     const switched = current?.activeSpaceId !== model.activeSpaceId;
     const recounted = current?.spaces.length !== model.spaces.length;
+    if (switched) {
+      rangeAnchor = "";
+    }
     current = model;
     const pages = model.spaces.map(({ id }): SpacePage => model.pages?.find(page => page.id === id) ??
       { id, theme: null, essentials: "", resumeTab: null, pinned: [], tabs: [] });

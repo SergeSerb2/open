@@ -271,6 +271,8 @@ interface Sidebar {
   SetHold(SidebarHold hold, bool enabled);
   Dismiss();
   Activate(string id, bool toggle_selection);
+  // Visible rows in sidebar order from the anchor to the clicked tab.
+  SelectRange(array<string> ids, bool additive);
   ToggleSplit(string id);
   Close(string id);
   DropLink(string id, string url) => (bool accepted);
