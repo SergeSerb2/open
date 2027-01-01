@@ -34,6 +34,7 @@ interface SettingsPrefs {
   continue_where_left_off: boolean;
   check_default_browser: boolean;
   warn_on_quit: boolean;
+  adblock: boolean;
   library_enabled: boolean;
   download_dir: string;
   download_dir_name: string;
@@ -778,6 +779,13 @@ function buildPanesOnce(): void {
         '',
         'library_enabled'));
     pane.appendChild(startupCard);
+
+    const protection = el('div', 'card');
+    protection.append(
+        el('div', 'card-title', 'Privacy'),
+        makeToggleRow('adblock', 'Block ads and trackers',
+                      'Change blocking for individual sites in Site Control.', 'adblock'));
+    pane.appendChild(protection);
 
     const dlCard = el('div', 'card');
     dlCard.appendChild(el('div', 'card-title', 'Downloads'));

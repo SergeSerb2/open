@@ -6,7 +6,7 @@
 const query = new URLSearchParams(location.search), only = query.has('only');
 const STEPS = [
   ['splash', 'Welcome to Open'], ['import', 'Make yourself at home'], ['colors', 'Choose a color for your Space'],
-  ['search', 'Choose a search engine'], ['block-ads', 'Block intrusive ads?'], ['essentials', 'Keep your favorites close'],
+  ['search', 'Choose a search engine'], ['block-ads', 'Block ads and trackers?'], ['essentials', 'Keep your favorites close'],
   ['default-browser', 'Open links here'], ['finish', 'You’re ready to browse'],
 ];
 const ENGINES = ['Google', 'DuckDuckGo', 'Bing', 'Ecosia', 'Yahoo!'];
@@ -35,7 +35,7 @@ function items() {
     case 'search':
       return ENGINES.map((label, i) => item(i, label, '', chosen.engine === i));
     case 'block-ads':
-      return [item('block', 'Yes, block intrusive ads', '', chosen.block), item('allow', 'No, allow ads', '', !chosen.block)];
+      return [item('block', 'Yes, block ads and trackers', '', chosen.block), item('allow', 'No, allow ads and trackers', '', !chosen.block)];
     case 'essentials':
       return STARTERS.map((label, i) => item(i, label, '', chosen.essentials.includes(i)));
     default:

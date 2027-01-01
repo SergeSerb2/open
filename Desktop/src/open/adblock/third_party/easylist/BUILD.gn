@@ -1,0 +1,3 @@
+# Keep the filter lists in the browser's third-party credits dependency graph.
+group("easylist") {
+}

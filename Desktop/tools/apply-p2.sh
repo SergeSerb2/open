@@ -12,6 +12,8 @@ fi
 for diff in "$desktop"/patches/[0-9]*-p2-*.patch; do
   patch -p1 -F0 -t -N < "$diff"
 done
+# The pinned Rust sources are large and have their own zero-fuzz patch.
+gzip -dc "$desktop/patches/adblock-rust.patch.gz" | patch -s -p1 -F0 -t -N
 mkdir -p open/webui
 cp -R "$desktop/src/open/." open/
 printf 'inline constexpr char kChromiumRevision[] = "%s";\n' "$(git rev-parse HEAD)" > open/chromium_revision.h

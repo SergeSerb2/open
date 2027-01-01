@@ -1,0 +1,6 @@
+Open Desktop uses a modified version of the adblock crate, version 0.8.11.
+The Mozilla Public License 2.0 covers the modified files. Their source code is
+in the Open source repository, https://github.com/SergeSerb2/open, in the file
+Desktop/patches/adblock-rust.patch.gz. To read it, run
+gzip -dc Desktop/patches/adblock-rust.patch.gz
+

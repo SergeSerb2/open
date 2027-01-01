@@ -28,6 +28,7 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/spellcheck/browser/pref_names.h"
+#include "open/adblock/service.h"
 #include "open/little_window.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
@@ -451,11 +452,7 @@ void PanelCommand(std::string_view cmd,
     if (const auto* provider = TemplateURLServiceFactory::GetForProfile(profile)
                                    ->GetDefaultSearchProvider())
       result.Set("search_provider", provider->sync_guid());
-    result.Set(
-        "ads_blocked",
-        HostContentSettingsMapFactory::GetForProfile(profile)
-                ->GetDefaultContentSetting(ContentSettingsType::ADS, nullptr) ==
-            CONTENT_SETTING_BLOCK);
+    result.Set("ads_blocked", prefs->GetBoolean(adblock::kEnabled));
     auto color = ThemeServiceFactory::GetForProfile(profile)->GetUserColor();
     if (color)
       result.Set("user_color", static_cast<int>(*color & 0xffffff));

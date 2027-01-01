@@ -20,7 +20,7 @@ const HINTS: Record<string, string> = {
   import: 'Start fresh or bring over data from another browser.',
   colors: 'Pick a color to make your browser feel like yours.',
   search: 'Use this search engine from the address bar.',
-  'block-ads': 'Use built-in protection on sites that show intrusive or misleading ads.',
+  'block-ads': 'You can turn blocking off for individual sites in Site Control.',
   essentials: 'Choose the sites you want at the top of every Space.',
   'default-browser': 'Make Open Desktop your default browser for links from other apps.',
   finish: 'Your Space is ready. You can change these choices in Settings.',

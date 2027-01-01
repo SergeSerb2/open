@@ -58,6 +58,7 @@ const state = globalThis.state = {
     continue_where_left_off: false,
     check_default_browser: false,
     warn_on_quit: true,
+    adblock: true,
     library_enabled: true,
     download_dir: isPolicy ? '/var/managed/downloads' : '/Users/test/Downloads',
     download_dir_name: isPolicy ? 'downloads' : 'Downloads',

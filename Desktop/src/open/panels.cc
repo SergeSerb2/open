@@ -23,11 +23,9 @@
 #include "components/url_formatter/url_formatter.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/thread_pool.h"
-#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/download/download_commands.h"
 #include "chrome/browser/download/download_item_model.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
-#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "open/little_downloads.h"
 #include "open/sidebar_import.h"
 #include "open/sidebar_ui.h"
@@ -135,6 +133,7 @@
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "open/archive.h"
+#include "open/adblock/service.h"
 #include "open/agents/agents.h"
 #include "open/boosts.h"
 #include "open/chromium_revision.h"
@@ -229,7 +228,7 @@ constexpr auto kWelcome =
                           {"import", "Make yourself at home"},
                           {"colors", "Choose a color for your Space"},
                           {"search", "Choose a search engine"},
-                          {"block-ads", "Block intrusive ads?"},
+                          {"block-ads", "Block ads and trackers?"},
                           {"essentials", "Keep your favorites close"},
                           {"default-browser", "Open links here"},
                           {"finish", "You’re ready to browse"}});
@@ -278,6 +277,7 @@ constexpr Setting kSettings[] = {
      "open.warn_on_quit_shortcut"},
     {"general", "news-after-update", "Open What’s new after an update",
      kNewsPref},
+    {"general", "adblock", "Block ads and trackers", adblock::kEnabled},
     {"general", "library", "Enable Library", "open.library.enabled"},
     {"general", "downloads", "Download location"},
     {"general", "download-prompt", "Ask where to save each file",
@@ -820,6 +820,8 @@ bool IsLibrarySection(Profile* profile, const std::string& section) {
 
 Panel::Panel(Profile* profile, BrowserView* view, std::string kind)
     : PanelBase(profile, view), profile_(profile), kind_(std::move(kind)) {
+  if (kind_ == "welcome")
+    block_ads_ = prefs()->GetBoolean(adblock::kEnabled);
   if (kind_ == "settings") {
     section_ = "general";
     changes_.Init(prefs());
@@ -1902,6 +1904,7 @@ std::string Panel::BuildSettingsPayload() const {
         prefs()->GetBoolean("open.check_default_browser"));
   p.Set("news_after_update", prefs()->GetBoolean(kNewsPref));
   p.Set("warn_on_quit", prefs()->GetBoolean("open.warn_on_quit_shortcut"));
+  p.Set("adblock", prefs()->GetBoolean(adblock::kEnabled));
   p.Set("library_enabled", prefs()->GetBoolean("open.library.enabled"));
   base::FilePath dl_dir = prefs()->GetFilePath(prefs::kDownloadDefaultDirectory);
   if (dl_dir.empty())
@@ -2410,8 +2413,8 @@ mojom::PanelModelPtr Panel::Model() {
               source_ == i);
       }
     } else if (section_ == "block-ads") {
-      add("block", "Yes, block intrusive ads", "", block_ads_);
-      add("allow", "No, allow ads", "", !block_ads_);
+      add("block", "Yes, block ads and trackers", "", block_ads_);
+      add("allow", "No, allow ads and trackers", "", !block_ads_);
     } else if (section_ == "essentials") {
       for (uint32_t i = 0; i < std::size(kStarters); ++i)
         add(base::NumberToString(i), kStarters[i].text, kStarters[i].id,
@@ -3442,6 +3445,8 @@ void Panel::HandleSettingsCommand(const std::string& action,
       prefs()->SetBoolean(kNewsPref, val->GetBool());
     } else if (*key == "warn_on_quit" && val->is_bool()) {
       prefs()->SetBoolean("open.warn_on_quit_shortcut", val->GetBool());
+    } else if (*key == "adblock" && val->is_bool()) {
+      prefs()->SetBoolean(adblock::kEnabled, val->GetBool());
     } else if (*key == "library_enabled" && val->is_bool()) {
       prefs()->SetBoolean("open.library.enabled", val->GetBool());
     } else if (*key == "download_prompt" && val->is_bool()) {
@@ -4716,10 +4721,7 @@ void Panel::Advance(const std::vector<uint32_t>& essentials) {
     return;
   }
   if (section_ == "block-ads") {
-    HostContentSettingsMapFactory::GetForProfile(profile_)
-        ->SetDefaultContentSetting(
-            ContentSettingsType::ADS,
-            block_ads_ ? CONTENT_SETTING_BLOCK : CONTENT_SETTING_ALLOW);
+    prefs()->SetBoolean(adblock::kEnabled, block_ads_);
   }
   if (section_ == "essentials") {
     essentials_.clear();
