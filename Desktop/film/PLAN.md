@@ -10,8 +10,8 @@ Status 2026-12-22. The animatic is complete. This page says what the final 4K re
 |---|---|---|
 | `film` (80 s) | 1,920 | 18,012 |
 | `tall` (80 s) | 1,920 | 18,012 |
-| `short` (15 s) | 360 | 3,528 |
-| **All** | **4,200** | **39,552** |
+| `short` (15 s) | 360 | 4,428 |
+| **All** | **4,200** | **40,452** |
 
 "Final quality" is 16 pictures in each frame where the camera is fast and 4 elsewhere (`--fine`). The animatic draws 1 to 8.
 
@@ -85,7 +85,7 @@ One bar is 2.5 s. Make the sections as separate files with 2 s of tail, so that 
 | 62.5–72.5 s | 4 bars | Night, trust | Instrumental, no vocals. 96 BPM, half-time feel, chords Bm, G, A, D. Warm dark pads, few piano notes, soft kick. In bar 3 everything waits: two rising notes like a question, a rest, two again. Bar 4 answers warmly and resolves. |
 | 72.5–80 s | 3 bars | Morning, arrival | Instrumental, no vocals. 96 BPM, chords G, A, Bm, G, then a final D major. Felt piano tune in eighths, strings grow for 2 bars, one full warm final chord exactly at the start of bar 3 (5.0 s), then a long fade with one high bell. |
 
-For `film-plain`, leave out 57.5–62.5 s and play all that follows 5 s earlier. For `short` (15 s): *"Instrumental, no vocals. 96 BPM, D major, exactly 6 bars. Bar 1: a low swell at 0.3 s and two piano notes, then a fast guitar build. A stop at 3.75 s with a glass bell. Drop with the full warm band at 5.0 s for one bar. Night at 7.5 s: soft pad, two rising questioning notes. Answer at 10 s. Final D major chord at 12.5 s with a fade."*
+For `film-plain`, leave out 57.5–62.5 s and play all that follows 5 s earlier. For `short` (15 s): *"Instrumental, no vocals. 96 BPM, D major, exactly 6 bars. A low swell at 0.3 s and two piano notes, then a very fast guitar build from 1.9 s. A stop at 3.1 s with a glass bell. Drop with the full warm band at 4.4 s, for 4 seconds, with a quarter of a beat of silence at 7.3 s. Night at 8.75 s: soft pad, two rising questioning notes. Warm answer at 10.6 s. Final D major chord at 13.1 s with a short fade."*
 
 ### Soft sounds
 
