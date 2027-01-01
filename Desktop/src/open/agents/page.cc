@@ -159,7 +159,8 @@ class Page::Download : public content::DownloadManager::Observer,
     if (!page_) {
       return;
     }
-    if (item->IsDangerous()) {
+    // Both wait until the person keeps the file.
+    if (item->IsDangerous() || item->IsInsecure()) {
       return page_->Fail("download_held");
     }
     if (item->GetState() == download::DownloadItem::COMPLETE) {

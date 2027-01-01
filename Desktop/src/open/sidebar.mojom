@@ -270,7 +270,7 @@ interface Sidebar {
   Rendered(uint32 revision);
   SetHold(SidebarHold hold, bool enabled);
   Dismiss();
-  Activate(string id);
+  Activate(string id, bool toggle_selection);
   ToggleSplit(string id);
   Close(string id);
   DropLink(string id, string url) => (bool accepted);

@@ -28,7 +28,7 @@ from backend_open import OpenBackend
 from fixtures_server import FixtureServer
 from protocol import ProtocolError, choose_menu, wait_until
 from scenarios.p0 import bootstrap_start, flatten_tree_tabs
-from scenarios.p1 import panel_read
+from scenarios.p1 import panel_read, set_element
 
 
 def _make_self_signed_cert(directory: Path) -> tuple[Path, Path]:
@@ -259,12 +259,15 @@ class Flows:
         )
         assert not tabs_has, "Tabs pane still has integration rows"
 
-        self.call("settings.filter", query="GitHub")
-        st = self.call("settings.state")
-        assert any(i["id"] == "integrations-github" for i in st["items"]), st["items"]
-        self.call("settings.filter", query="Calendar")
-        st = self.call("settings.state")
-        assert any(i["id"] == "integrations-calendar" for i in st["items"]), st["items"]
+        st = self.call("settings.filter", query="GitHub")
+        assert st["filtering"] and st["visible_rows"] >= 1, st
+        set_element(self.browser, "#row-integrations-github")
+        assert self.call("settings.rendered", selector="#row-integrations-calendar") is None
+        st = self.call("settings.filter", query="Calendar")
+        assert st["filtering"] and st["visible_rows"] >= 1, st
+        set_element(self.browser, "#row-integrations-calendar")
+        assert self.call("settings.rendered", selector="#row-integrations-github") is None
+        self.call("settings.filter", query="")
         self.call("settings.close")
 
     def defaults_and_first_visit_offer(self) -> None:
@@ -441,8 +444,8 @@ class Flows:
             lambda: self.call("ui.state", window=little["window"])["content"]["tab"], timeout=8, what="page of the Little window",
         )
         self.browser.wait_for_load(tab, expected_url=local_url)
-        ui = self.call("ui.state", window=little["window"])
-        assert ui["developer_toolbar_height"] == 0, ui
+        sc = self.call("site_control.state", window=little["window"])
+        assert sc["developer_toolbar_height"] == 0, sc
         self.call("window.close", window=little["window"])
 
         # Normal window: Developer Mode tab shows host name below title in sidebar.
@@ -666,21 +669,24 @@ def main() -> int:
     for name in args.flows or FLOWS:
         fixtures = FixtureServer()
         fake = FakeIntegrationsServer()
-        host_rules = (
-            f"MAP calendar.google.com:443 127.0.0.1:{fake.https_port},"
-            f"MAP github.com:443 127.0.0.1:{fake.https_port},"
-            f"MAP meet.google.com:443 127.0.0.1:{fake.https_port},"
-            f"MAP sso.example.com:443 127.0.0.1:{fake.https_port}"
-        )
+        hosts = ("calendar.google.com", "github.com", "meet.google.com", "sso.example.com")
+        rules = [
+            "MAP fixture.test 127.0.0.1",
+            "MAP alt.test 127.0.0.1",
+            *(f"MAP {host}:443 127.0.0.1:{fake.https_port}" for host in hosts),
+            "MAP * ~NOTFOUND",
+            "EXCLUDE 127.0.0.1",
+            "EXCLUDE localhost",
+        ]
         browser = OpenBackend(
             args.open_binary,
             fixture_origin=fixtures.origin,
             log_dir=args.out_dir / name,
+            omit_args=("--host-resolver-rules",),
             extra_args=[
                 "--headless",
                 "--screen-info={3200x2000}",
-                f"--host-rules={host_rules}",
-                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+                "--host-resolver-rules=" + ", ".join(rules),
                 "--ignore-certificate-errors",
             ],
         )

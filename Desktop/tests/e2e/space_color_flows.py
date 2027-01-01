@@ -109,6 +109,11 @@ def exercise(browser, fixtures, out_dir):
     def picker_open():
         return bool(call("ui.state", window=window).get("space_color", {}).get("open"))
 
+    def picker_ready():
+        return picker_open() and picker_eval(
+            "Boolean(document.querySelector('[data-action=done]')?.getClientRects().length)"
+        )
+
     def open_via_command_bar():
         call("input.key", window=window, chord="Accel+T")
         call("input.key", window=window, chord="Tab")
@@ -130,7 +135,7 @@ def exercise(browser, fixtures, out_dir):
         target={"surface": "sidebar", "selector": '[data-open="space-header"]'},
     )
     choose_menu(call, window, "space-color")
-    wait_until(picker_open, what="Space color picker to open from Space menu")
+    wait_until(picker_ready, what="Space color picker to open from Space menu")
 
     # Set a vivid two-color theme with weave = 0 so sRGB seam sampling is exact.
     initial_theme = space_theme(home)
@@ -151,6 +156,24 @@ def exercise(browser, fixtures, out_dir):
     )
 
     # 2. Sample live color left and right of the seam: <= 2 per channel, and vertical gradient varies.
+    # The preview model arrives before the sidebar's composited frame. Let
+    # the renderer paint the last slider change before measuring the seam.
+    sidebar_eval("""(() => {
+        const layer = document.querySelector('[data-open=space-theme]');
+        function onFrame() {
+            if (layer.style.backgroundImage.includes('linear-gradient') &&
+                layer.style.getPropertyValue('--open-weave-opacity') === '0') {
+                requestAnimationFrame(() => layer.dataset.previewPainted = 'yes');
+            } else {
+                requestAnimationFrame(onFrame);
+            }
+        }
+        requestAnimationFrame(onFrame);
+    })()""")
+    wait_until(
+        lambda: sidebar_eval("Boolean(document.querySelector('[data-preview-painted]'))"),
+        what="sidebar painted the two-color preview without weave",
+    )
     seam_live = sample_seam(call, window, out_dir, "live-two-color")
     for y, left_rgb, right_rgb, diff in seam_live:
         assert diff <= 2, f"Seam mismatch at y={y}: left={left_rgb} right={right_rgb} diff={diff}"
@@ -159,7 +182,7 @@ def exercise(browser, fixtures, out_dir):
     )
 
     # 3. Escape restores the theme from before the picker opened.
-    picker_eval("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+    call("input.key", window=window, chord="Escape")
     wait_until(lambda: not picker_open(), what="picker to close on Escape")
     wait_until(
         lambda: space_theme(home) == initial_theme,
@@ -168,7 +191,7 @@ def exercise(browser, fixtures, out_dir):
 
     # 4. Open from command bar ("Change Space Color"), set two-color theme, Done, and verify restart keeps it.
     open_via_command_bar()
-    wait_until(picker_open, what="picker to open from Change Space Color action")
+    wait_until(picker_ready, what="picker to open from Change Space Color action")
     picker_eval("""(() => {
         document.querySelector('[data-cloth=Flame]').click();
         document.querySelector('[data-action=add]').click();
@@ -179,8 +202,8 @@ def exercise(browser, fixtures, out_dir):
         const w = document.querySelector('[data-control=weave]');
         w.value = '0';
         w.dispatchEvent(new Event('input', {bubbles: true}));
-        document.querySelector('[data-action=done]').click();
     })()""")
+    call("input.click", window=window, target={"surface": "space-color", "selector": "[data-action=done]"})
     wait_until(lambda: not picker_open(), what="picker to close on Done")
     saved_theme = space_theme(home)
     parsed = json.loads(saved_theme)
@@ -193,7 +216,7 @@ def exercise(browser, fixtures, out_dir):
     tab2 = call("tab.open", window=window, url=url2)["tab"]
     browser.wait_for_load(tab2, expected_url=url2)
     open_via_command_bar()
-    wait_until(picker_open, what="picker to open on second Space")
+    wait_until(picker_ready, what="picker to open on second Space")
     picker_eval("""(() => {
         document.querySelector('[data-cloth=Meadow]').click();
         document.querySelector('[data-action=add]').click();
@@ -204,14 +227,14 @@ def exercise(browser, fixtures, out_dir):
         const w = document.querySelector('[data-control=weave]');
         w.value = '0';
         w.dispatchEvent(new Event('input', {bubbles: true}));
-        document.querySelector('[data-action=done]').click();
     })()""")
+    call("input.click", window=window, target={"surface": "space-color", "selector": "[data-action=done]"})
     wait_until(lambda: not picker_open(), what="second picker to close")
 
     # Another Space right after a change, before the timed save: the picker saves and closes.
     before = space_theme(second)
     open_via_command_bar()
-    wait_until(picker_open, what="picker to open before the Space change")
+    wait_until(picker_ready, what="picker to open before the Space change")
     # The first change is saved at once; the second one waits for the timer.
     picker_eval("""(() => {
         document.querySelector('[data-cloth=Flame]').click();

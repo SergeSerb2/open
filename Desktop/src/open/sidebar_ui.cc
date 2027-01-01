@@ -942,17 +942,30 @@ class SidebarUI::Handler
     }
   }
 
-  void Activate(const std::string& id) override {
-    auto* tab =
-        window_ ? OpenTabData::Find(window_->GetProfile(), id) : nullptr;
-    if (tab && !OpenTabData::From(tab).parent() &&
-        std::ranges::contains(SidebarTabs(window_.get()), tab) &&
-        OpenTabData::From(tab).Visible(spaces())) {
+  void Activate(const std::string& id, bool toggle_selection) override {
+    auto* tab = Find(id);
+    if (!tab)
+      return;
+    auto* strip = window_->GetTabStripModel();
+    const bool was_multiple = strip->selection_model().size() > 1;
+    // Selection belongs to one strip. An unloaded mirror in another window
+    // must first come to this window through normal activation.
+    if (toggle_selection && tab->GetBrowserWindowInterface() == window_.get()) {
+      const auto& data = OpenTabData::From(tab);
+      if (data.lock_tab() || data.Locked(spaces()))
+        return;
+      if (tab->IsSelected())
+        strip->DeselectTab(tab->GetHandle());
+      else
+        strip->SelectTab(tab->GetHandle());
+    } else {
       ActivateInWindow(window_.get(), tab);
-      if (window_) {
-        spaces().SidebarActed(id);
-      }
     }
+    // A change to the selection alone need not send a tab activation event.
+    if (toggle_selection || was_multiple)
+      ScheduleUpdate();
+    if (window_)
+      spaces().SidebarActed(id);
   }
 
   void ToggleSplit(const std::string& id) override {
