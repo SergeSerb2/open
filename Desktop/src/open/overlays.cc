@@ -785,7 +785,42 @@ void RunTabMenuItem(BrowserView* browser_view,
     strip->SetSelectionFromModel(std::move(model));
     spaces.NotifyChanged();
   } else if (id == "close") {
-    CloseTab(tab);
+    const bool single_split =
+        tab->IsSplit() &&
+        strip->selection_model().size() == SplitPanes(tab).size();
+    if (target_ids.size() <= 1 || single_split) {
+      CloseTab(tab);
+    } else {
+      std::vector<tabs::TabHandle> handles;
+      for (const auto& tid : target_ids) {
+        if (auto* t = OpenTabData::Find(browser->GetProfile(), tid)) {
+          const auto& d = OpenTabData::From(t);
+          if (!d.lock_tab() && !d.Locked(spaces) &&
+              d.kind() != TabKind::kEssential) {
+            handles.push_back(t->GetHandle());
+          }
+        }
+      }
+      auto weak_browser = browser->GetWeakPtr();
+      base::flat_set<split_tabs::SplitTabId> handled_pinned_splits;
+      for (auto handle : handles) {
+        if (!weak_browser)
+          break;
+        auto* t = handle.Get();
+        if (!t)
+          continue;
+        if (t->IsPinned() && !OpenTabData::From(t).live_folder_item_id()) {
+          if (t->IsSplit() &&
+              !handled_pinned_splits.insert(*t->GetSplit()).second) {
+            continue;
+          }
+          if (HandlePinnedClose(t))
+            continue;
+        }
+        t->GetBrowserWindowInterface()->GetTabStripModel()->CloseTab(
+            handle, CLOSE_USER_GESTURE | CLOSE_CREATE_HISTORICAL_TAB);
+      }
+    }
   } else if (id == "close-duplicates") {
     const GURL target_url = tab->GetURL();
     std::vector<tabs::TabInterface*> dups;
@@ -1021,7 +1056,16 @@ MenuItems TabMenuItems(Window* browser, tabs::TabInterface* tab) {
 
   // Section 6: Close Tab / Close Duplicates / Close Multiple / Reopen Closed
   if (!essential) {
-    items.push_back(ActionItem("close", "Close Tab"));
+    const bool multi_close =
+        targets.size() > 1 &&
+        (!is_split ||
+         browser->GetTabStripModel()->selection_model().size() !=
+             SplitPanes(tab).size());
+    items.push_back(ActionItem(
+        "close",
+        multi_close
+            ? "Close " + base::NumberToString(targets.size()) + " Tabs"
+            : "Close Tab"));
   }
   items.push_back(ActionItem(
       "close-duplicates",

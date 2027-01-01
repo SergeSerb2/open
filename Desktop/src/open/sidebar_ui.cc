@@ -35,6 +35,7 @@
 #include <cmath>
 #include <map>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_service_feature.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
 #include "chrome/browser/ui/webui/favicon_source.h"
 #include "chrome/browser/ui/webui/fileicon_source.h"
 #include "chrome/grit/open_desktop_resources.h"
@@ -951,13 +953,24 @@ class SidebarUI::Handler
     // Selection belongs to one strip. An unloaded mirror in another window
     // must first come to this window through normal activation.
     if (toggle_selection && tab->GetBrowserWindowInterface() == window_.get()) {
+      auto* active = strip->GetActiveTab();
       const auto& data = OpenTabData::From(tab);
-      if (data.lock_tab() || data.Locked(spaces()))
+      if (spaces().Locked(spaces().active()) || data.lock_tab() ||
+          data.Locked(spaces()) || !active ||
+          OpenTabData::From(active).lock_tab()) {
         return;
-      if (tab->IsSelected())
-        strip->DeselectTab(tab->GetHandle());
-      else
-        strip->SelectTab(tab->GetHandle());
+      }
+      if (tab->IsSelected()) {
+        if (!tab->IsSplit() ||
+            strip->selection_model().size() > SplitPanes(tab).size()) {
+          strip->DeselectTab(tab->GetHandle());
+        }
+      } else {
+        tabs::TabStripModelSelectionState selection = strip->selection_model();
+        selection.AddTabToSelection(tab);
+        selection.SetAnchorTab(tab);
+        strip->SetSelectionFromModel(std::move(selection));
+      }
     } else {
       ActivateInWindow(window_.get(), tab);
     }
@@ -966,6 +979,45 @@ class SidebarUI::Handler
       ScheduleUpdate();
     if (window_)
       spaces().SidebarActed(id);
+  }
+
+  void SelectRange(const std::vector<std::string>& ids,
+                   bool additive) override {
+    if (!window_ || spaces().Locked(spaces().active()))
+      return;
+    auto* strip = window_->GetTabStripModel();
+    auto* active = strip->GetActiveTab();
+    if (!active || OpenTabData::From(active).lock_tab() ||
+        OpenTabData::From(active).Locked(spaces())) {
+      return;
+    }
+    std::vector<tabs::TabInterface*> tabs;
+    for (const auto& id : ids) {
+      auto* tab = Find(id);
+      if (!tab || tab->GetBrowserWindowInterface() != window_.get())
+        continue;
+      const auto& data = OpenTabData::From(tab);
+      if (data.lock_tab() || data.Locked(spaces()))
+        continue;
+      tabs.push_back(tab);
+    }
+    if (tabs.empty())
+      return;
+    tabs::TabStripModelSelectionState selection = strip->selection_model();
+    if (additive) {
+      for (auto* tab : tabs)
+        selection.AddTabToSelection(tab);
+      selection.SetAnchorTab(tabs.front());
+    } else {
+      std::unordered_set<tabs::TabInterface*> selected(tabs.begin(),
+                                                       tabs.end());
+      selected.insert(active);
+      selection.SetSelectedTabs(std::move(selected), active, tabs.front());
+    }
+    strip->SetSelectionFromModel(std::move(selection));
+    ScheduleUpdate();
+    if (window_)
+      spaces().SidebarActed(ids.back());
   }
 
   void ToggleSplit(const std::string& id) override {

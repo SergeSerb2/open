@@ -477,6 +477,178 @@ class Flows:
         assert set_element(self.browser, "#pref-site-search")["checked"] is False
         self.call("settings.close")
 
+    def check_tab_selection(self) -> None:
+        mod = "Meta" if IS_MAC else "Ctrl"
+
+        def click_tab(tid: str, modifiers: list[str] | None = None) -> None:
+            kwargs: dict = {
+                "window": self.window,
+                "target": {"surface": "sidebar", "selector": f'[role=tab][data-id="{tid}"]'},
+            }
+            if modifiers:
+                kwargs["modifiers"] = modifiers
+            self.call("input.click", **kwargs)
+
+        def multiselected() -> list[str]:
+            return self.sidebar_eval(
+                'Array.from(document.querySelectorAll('
+                '\'[data-open="space-page"]:not([inert]) [role=tab][multiselected], '
+                '[data-open="essentials"]:not([inert]) [role=tab][multiselected]\'), '
+                'el => el.dataset.id)'
+            )
+
+        def visible_ids() -> list[str]:
+            return self.sidebar_eval(
+                'Array.from(document.querySelectorAll(\'[data-open="space-pager"] [data-open="tab"]\'))'
+                '.filter(el => !el.closest("[inert]")).map(el => el.dataset.id)'
+            )
+
+        p1 = self.page("sel-p1")
+        f1 = self.page("sel-f1")
+        p2 = self.page("sel-p2")
+        n1 = self.page("sel-n1")
+        n2 = self.page("sel-n2")
+        n3 = self.page("sel-n3")
+        n4 = self.page("sel-n4")
+        n5 = self.page("sel-n5")
+
+        self.call("tab.set_kind", tab=p1, kind="pinned")
+        fold = self.call("folder.create", tabs=[f1], name="Hidden")["folder"]
+        self.call("tab.set_kind", tab=p2, kind="pinned")
+        self.call("tab.activate", window=self.window, tab=n1)
+        self.call("folder.set_collapsed", folder=fold, collapsed=True)
+        wait_until(
+            lambda: f1 not in visible_ids(),
+            timeout=5,
+            what="collapsed folder hides f1",
+        )
+
+        # Put n2 to sleep via the tab menu so we can verify selection does not wake it.
+        self.open_tab_menu(n2)
+        choose_menu(self.call, self.window, "unload")
+        wait_until(
+            lambda: self.call("tab.get", tab=n2)["loaded"] is False,
+            timeout=6,
+            what="n2 unloaded",
+        )
+        assert self.call("tab.get", tab=n1)["active"] is True
+
+        # 1. Cmd/Ctrl-click adds a sleeping tab without activating or loading it.
+        click_tab(n2, [mod])
+        wait_until(lambda: set(multiselected()) == {n1, n2}, timeout=5, what="Cmd-click selects n2")
+        assert self.call("tab.get", tab=n1)["active"] is True
+        assert self.call("tab.get", tab=n2)["active"] is False
+        assert self.call("tab.get", tab=n2)["loaded"] is False
+
+        # Cmd/Ctrl-click again removes it from selection while keeping n1 active and n2 asleep.
+        click_tab(n2, [mod])
+        wait_until(lambda: multiselected() == [], timeout=5, what="Cmd-click deselects n2")
+        assert self.call("tab.get", tab=n1)["active"] is True
+        assert self.call("tab.get", tab=n2)["loaded"] is False
+
+        # Deselecting the active tab while another stays selected brings that other tab into view.
+        click_tab(n3, [mod])
+        wait_until(lambda: set(multiselected()) == {n1, n3}, timeout=5, what="Cmd-click selects n3")
+        assert self.call("tab.get", tab=n1)["active"] is True
+        click_tab(n1, [mod])
+        wait_until(
+            lambda: self.call("tab.get", tab=n3)["active"] is True and multiselected() == [],
+            timeout=5,
+            what="deselecting active tab activates n3",
+        )
+
+        # 2. Plain click clears selection and activates the clicked tab.
+        click_tab(n1, [mod])
+        wait_until(lambda: set(multiselected()) == {n3, n1}, timeout=5, what="n3 and n1 selected")
+        click_tab(p1)
+        wait_until(
+            lambda: self.call("tab.get", tab=p1)["active"] is True and multiselected() == [],
+            timeout=5,
+            what="plain click activates p1 and clears selection",
+        )
+
+        # 3. Shift-click selects across the pinned/normal boundary, skips the collapsed folder,
+        # keeps p1 active, keeps n2 sleeping, and does not select text.
+        vis = visible_ids()
+        assert p1 in vis and n2 in vis and f1 not in vis, (vis, p1, n2, f1)
+        folder_between = self.sidebar_eval(
+            f'(() => {{ const p = document.querySelector(\'[role=tab][data-id="{p1}"]\');'
+            f' const f = document.querySelector(\'[data-open="folder"][data-id="{fold}"][collapsed]\');'
+            f' const n = document.querySelector(\'[role=tab][data-id="{n2}"]\');'
+            ' return Boolean(p && f && n && (p.compareDocumentPosition(f) & 4)'
+            ' && (f.compareDocumentPosition(n) & 4)); })()'
+        )
+        assert folder_between, (vis, fold)
+        expected_range = vis[vis.index(p1):vis.index(n2) + 1]
+        assert p1 in expected_range and n1 in expected_range and n2 in expected_range
+        assert f1 not in expected_range
+
+        click_tab(n2, ["Shift"])
+        wait_until(
+            lambda: multiselected() == expected_range,
+            timeout=5,
+            what="Shift-click range across pinned/normal skipping collapsed folder",
+        )
+        assert self.call("tab.get", tab=p1)["active"] is True
+        assert self.call("tab.get", tab=n2)["loaded"] is False
+        assert self.sidebar_eval("window.getSelection()?.toString() || ''") == ""
+
+        # Plain Shift-click replaces the earlier selection.
+        shorter = vis[vis.index(p1):vis.index(n1) + 1]
+        click_tab(n1, ["Shift"])
+        wait_until(
+            lambda: multiselected() == shorter,
+            timeout=5,
+            what="plain Shift-click replaces selection",
+        )
+        assert n2 not in multiselected()
+
+        # 4. Cmd+Shift-click adds a new range from the last Cmd-clicked anchor.
+        click_tab(n4, [mod])
+        wait_until(
+            lambda: set(multiselected()) == set(shorter) | {n4},
+            timeout=5,
+            what="Cmd-click adds n4 as new anchor",
+        )
+        added = vis[vis.index(n4):vis.index(n5) + 1]
+        click_tab(n5, [mod, "Shift"])
+        wait_until(
+            lambda: set(multiselected()) == set(shorter) | set(added),
+            timeout=5,
+            what="Cmd+Shift-click adds range",
+        )
+        assert self.call("tab.get", tab=p1)["active"] is True
+        assert n2 not in multiselected() and n3 not in multiselected()
+
+        # 5. Tab menu "Close" on a selected tab closes exactly the selected tabs.
+        click_tab(n3)
+        wait_until(
+            lambda: self.call("tab.get", tab=n3)["active"] is True and multiselected() == [],
+            timeout=5,
+            what="plain click activates n3",
+        )
+        close_targets = vis[vis.index(n3):vis.index(n4) + 1]
+        assert set(close_targets) == {n3, n4}, close_targets
+        click_tab(n4, ["Shift"])
+        wait_until(
+            lambda: multiselected() == close_targets,
+            timeout=5,
+            what="select n3..n4 for close",
+        )
+        before_tabs = {t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))}
+        menu = self.open_tab_menu(n4)
+        assert menu["close"]["label"] == f"Close {len(close_targets)} Tabs", menu["close"]
+        choose_menu(self.call, self.window, "close")
+        expected_remaining = before_tabs - set(close_targets)
+        wait_until(
+            lambda: {t["id"] for t in flatten_tree_tabs(self.call("sidebar.tree", window=self.window))}
+            == expected_remaining,
+            timeout=6,
+            what="Close closes exactly the selection",
+        )
+        for kept in (p1, p2, f1, n1, n2, n5):
+            assert kept in expected_remaining, kept
+
 
 def main() -> int:
     flows = {key.removeprefix("check_"): fn for key, fn in vars(Flows).items() if key.startswith("check_")}
