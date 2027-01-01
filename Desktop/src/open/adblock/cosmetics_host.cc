@@ -51,10 +51,10 @@ class CosmeticsHost final : public mojom::AdBlockCosmetics {
     }
     // A cold engine must not stall the renderer or miss the first page.
     if (matcher_ && document_url.SchemeIsHTTPOrHTTPS() &&
-        !top_origin.opaque() && top_origin.GetURL().SchemeIsHTTPOrHTTPS() &&
-        matcher_->NeedsFirstEngineHold(top_origin.host())) {
+        SiteOf(top_origin).SchemeIsHTTPOrHTTPS() &&
+        matcher_->NeedsFirstEngineHold(SiteOf(top_origin).host())) {
       matcher_->HoldForFirstEngine(
-          std::string(top_origin.host()), base::TimeTicks::Now(),
+          std::string(SiteOf(top_origin).host()), base::TimeTicks::Now(),
           base::BindOnce(
               [](scoped_refptr<Matcher> matcher, GURL url, url::Origin top,
                  GetDocumentCosmeticsCallback done, bool expired) {
@@ -110,17 +110,11 @@ class CosmeticsHost final : public mojom::AdBlockCosmetics {
     const size_t class_count = std::min(classes.size(), kMaxTokens);
     const size_t id_count = std::min(ids.size(), kMaxTokens - class_count);
     const size_t exception_count = std::min(exceptions.size(), kMaxTokens);
-    size_t remaining_bytes = kMaxGenericInputBytes;
-    bool budget_exhausted = false;
     bool truncated = class_count < classes.size() || id_count < ids.size() ||
                      exception_count < exceptions.size();
-    auto copy_tokens = [&remaining_bytes, &budget_exhausted, &truncated](
-                           const auto& input, size_t count) {
+    auto copy_tokens = [&truncated](const auto& input, size_t count,
+                                    size_t& remaining_bytes) {
       std::vector<std::string> out;
-      if (budget_exhausted) {
-        truncated |= count != 0;
-        return out;
-      }
       for (size_t i = 0; i < count; ++i) {
         if (input[i].empty()) {
           continue;
@@ -130,7 +124,6 @@ class CosmeticsHost final : public mojom::AdBlockCosmetics {
           continue;
         }
         if (input[i].size() > remaining_bytes) {
-          budget_exhausted = true;
           truncated = true;
           break;
         }
@@ -139,15 +132,19 @@ class CosmeticsHost final : public mojom::AdBlockCosmetics {
       }
       return out;
     };
-    // Sequence these copies explicitly: they share one byte budget.
-    auto bounded_classes = copy_tokens(classes, class_count);
-    auto bounded_ids = copy_tokens(ids, id_count);
-    auto bounded_exceptions = copy_tokens(exceptions, exception_count);
+    // Our observer sends at most one budget of classes and ids. Exceptions
+    // have their own: without them a rule hides what the lists allow.
+    size_t token_bytes = kMaxGenericInputBytes;
+    size_t exception_bytes = kMaxGenericInputBytes;
+    auto bounded_classes = copy_tokens(classes, class_count, token_bytes);
+    auto bounded_ids = copy_tokens(ids, id_count, token_bytes);
+    auto bounded_exceptions =
+        copy_tokens(exceptions, exception_count, exception_bytes);
     if (truncated) {
       VLOG(1) << "AdBlock: generic input truncated classes="
               << bounded_classes.size() << " ids=" << bounded_ids.size()
               << " exceptions=" << bounded_exceptions.size()
-              << " bytes=" << kMaxGenericInputBytes - remaining_bytes;
+              << " bytes=" << kMaxGenericInputBytes - token_bytes;
     }
     VLOG(1) << "AdBlock: GetGenericSelectors tokens=" << class_count + id_count;
     auto selectors = matcher_->HiddenSelectors(bounded_classes, bounded_ids,
@@ -168,9 +165,9 @@ class CosmeticsHost final : public mojom::AdBlockCosmetics {
     // untrusted: a lying renderer can change hiding only in its own process
     // and probe this Profile's exclusion state; selectors are public lists.
     // Do not add a UI-thread origin lookup to either request path.
-    return matcher_ && !origin.opaque() &&
-           origin.GetURL().SchemeIsHTTPOrHTTPS() &&
-           matcher_->IsActiveFor(origin.host());
+    const GURL site = SiteOf(origin);
+    return matcher_ && site.SchemeIsHTTPOrHTTPS() &&
+           matcher_->IsActiveFor(site.host());
   }
 
   const scoped_refptr<Matcher> matcher_;

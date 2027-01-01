@@ -7,6 +7,7 @@
 
 #include "content/public/browser/content_browser_client.h"
 #include "open/adblock/socket_hooks.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 
 namespace content {
 class RenderFrameHost;
@@ -32,6 +33,7 @@ void MaybeProxyURLLoaderFactoryForAdBlock(
     content::ContentBrowserClient::URLLoaderFactoryType type,
     const url::Origin& request_initiator,
     const net::IsolationInfo& isolation_info,
+    ukm::SourceIdObj page_source_id,
     network::URLLoaderFactoryBuilder& factory_builder);
 
 }  // namespace open_desktop::adblock

@@ -85,22 +85,18 @@ OpenRequestType RequestTypeOf(const network::ResourceRequest& request) {
   }
 }
 
-// The party source: the request's initiator when it has a usable one, else
-// the factory's, else the URL itself (first party by construction).
+// The party source: the site of the request's initiator, else the factory's.
 const GURL& SourceOf(const network::ResourceRequest& request,
                      const AdBlockFactoryContext& context,
                      GURL& other_initiator_url) {
-  if (request.request_initiator && !request.request_initiator->opaque()) {
-    if (*request.request_initiator == context.initiator) {
-      return context.initiator_url;
+  if (request.request_initiator &&
+      *request.request_initiator != context.initiator) {
+    other_initiator_url = SiteOf(*request.request_initiator);
+    if (other_initiator_url.is_valid()) {
+      return other_initiator_url;
     }
-    other_initiator_url = request.request_initiator->GetURL();
-    return other_initiator_url;
   }
-  if (!context.initiator.opaque()) {
-    return context.initiator_url;
-  }
-  return request.url;
+  return context.initiator_url;
 }
 
 // The list's CSP directives for one subframe response (§7.4), or "" when
@@ -118,8 +114,12 @@ std::string ListCspOf(const open_adblock::OpenBlockerResult& result) {
   return std::string(csp);
 }
 
-network::URLLoaderCompletionStatus BlockedStatus() {
-  return network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT);
+// A blocked frame or image leaves no error box: its element collapses.
+network::URLLoaderCompletionStatus BlockedStatus(OpenRequestType type) {
+  network::URLLoaderCompletionStatus status(net::ERR_BLOCKED_BY_CLIENT);
+  status.should_collapse_initiator =
+      type == OpenRequestType::Subdocument || type == OpenRequestType::Image;
+  return status;
 }
 
 }  // namespace
@@ -153,8 +153,8 @@ class URLLoader : public network::mojom::URLLoader,
         type_(type),
         source_(std::move(source)),
         csp_directives_(std::move(csp_directives)) {
-    receiver_.set_disconnect_handler(
-        base::BindOnce(&URLLoader::Finish, base::Unretained(this)));
+    receiver_.set_disconnect_with_reason_handler(
+        base::BindOnce(&URLLoader::OnClientReset, base::Unretained(this)));
     client_.set_disconnect_handler(
         base::BindOnce(&URLLoader::Finish, base::Unretained(this)));
   }
@@ -222,7 +222,7 @@ class URLLoader : public network::mojom::URLLoader,
           redirect_info.new_url, source_, type_, kMatchCapBytes);
       if (result.matched) {
         factory_->AddStop();
-        CompleteAndFinish(BlockedStatus());
+        CompleteAndFinish(BlockedStatus(type_));
         return;
       }
       if (context.subframe_navigation) {
@@ -248,6 +248,15 @@ class URLLoader : public network::mojom::URLLoader,
   void CompleteAndFinish(const network::URLLoaderCompletionStatus& status) {
     if (client_) {
       client_->OnComplete(status);
+    }
+    Finish();
+  }
+
+  // The client dropped the request. An extension proxy behind the target needs
+  // the reason: after some redirects the same request starts again.
+  void OnClientReset(uint32_t reason, const std::string& description) {
+    if (target_loader_) {
+      target_loader_.ResetWithReason(reason, description);
     }
     Finish();
   }
@@ -385,7 +394,7 @@ void URLLoaderFactory::StartRequest(
     // net::ERR_BLOCKED_BY_CLIENT.
     if (client) {
       mojo::Remote<network::mojom::URLLoaderClient>(std::move(client))
-          ->OnComplete(BlockedStatus());
+          ->OnComplete(BlockedStatus(type));
     }
     AddStop();
     return;
@@ -410,7 +419,7 @@ void URLLoaderFactory::Clone(
 void URLLoaderFactory::AddStop() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Frameless factories (shared and service workers) do not count (§7.5).
-  if (!context_.has_document) {
+  if (!context_.main_frame_id) {
     return;
   }
   ++pending_blocked_;
@@ -426,12 +435,12 @@ void URLLoaderFactory::FlushStops() {
   if (!pending_blocked_) {
     return;
   }
-  // One task with the document and the count; the UI thread drops them
-  // when the document is gone or not the primary page (§7.5).
+  // One task with the page and the count; the UI thread drops them when the
+  // page is gone (§7.5).
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
-      base::BindOnce(&TabHelper::AddStopsForDocument, context_.document,
-                     context_.frame_id, context_.top_host, pending_blocked_));
+      base::BindOnce(&TabHelper::AddStopsForPage, context_.main_frame_id,
+                     context_.page_source_id, pending_blocked_));
   pending_blocked_ = 0;
 }
 

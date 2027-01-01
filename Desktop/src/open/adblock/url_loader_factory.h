@@ -16,12 +16,12 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "content/public/browser/global_routing_id.h"
-#include "content/public/browser/weak_document_ptr.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "open/adblock/matcher.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -40,18 +40,19 @@ struct AdBlockFactoryContext {
 
   scoped_refptr<Matcher> matcher;
   url::Origin initiator;
-  // Parsed once per factory, rather than rebuilding the same source URL
-  // for every subresource. Requests with another initiator still use it.
+  // The party source of |initiator|, parsed once per factory. Requests whose
+  // own initiator names no site use it too. Empty: every request is a third
+  // party.
   GURL initiator_url;
   // The top frame's host (§7.2's top site). The full host, not only its
   // registrable domain, so an exclusion of a subdomain matches (§6.7).
   std::string top_host;
   bool subframe_navigation = false;
-  // The document that counts this factory's stops. Frameless factories
-  // (shared and service workers) have none and do not count (§7.5).
-  content::WeakDocumentPtr document;
-  content::GlobalRenderFrameHostId frame_id;
-  bool has_document = false;
+  // The page that counts this factory's stops: its outermost main frame and
+  // the source id it has there. A frame can hold several pages in turn.
+  // Frameless factories (shared and service workers) do not count (§7.5).
+  content::GlobalRenderFrameHostId main_frame_id;
+  ukm::SourceId page_source_id = ukm::kInvalidSourceId;
 };
 
 // The proxy of one URLLoaderFactory (§7.4, §7.5). Lives on the matcher

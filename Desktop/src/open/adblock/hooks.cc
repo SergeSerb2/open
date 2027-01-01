@@ -13,9 +13,8 @@
 #include "base/task/bind_post_task.h"
 #include "base/task/task_runner.h"
 #include "content/public/browser/browser_thread.h"
-#include "content/public/browser/global_routing_id.h"
-#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/isolation_info.h"
@@ -38,20 +37,28 @@ using FactoryType = content::ContentBrowserClient::URLLoaderFactoryType;
 
 constexpr char kBlockedMessage[] = "Blocked by Open's ad blocker";
 
-std::string HostOf(const url::Origin& origin) {
-  return origin.opaque() ? std::string() : std::string(origin.host());
+// The top site of a frame-bearing hook.
+GURL TopSiteOf(content::RenderFrameHost* frame) {
+  return SiteOf(frame->GetOutermostMainFrame()->GetLastCommittedOrigin());
 }
 
-// The top frame's host of a frame-bearing hook.
-std::string TopHostOf(content::RenderFrameHost* frame) {
-  return HostOf(frame->GetOutermostMainFrame()->GetLastCommittedOrigin());
+// The party source: the site of |origin|, else |top_site|. Both can be empty;
+// then every request is a third party.
+GURL SourceFor(const url::Origin& origin, const GURL& top_site) {
+  GURL site = SiteOf(origin);
+  return site.is_valid() ? site : top_site;
 }
 
-// |service| when it blocks ads on |frame|'s top site, else null.
+// |service| when it blocks ads on |frame|'s top site, else null. The frame's
+// URL does not count: about:blank, srcdoc and blob frames act for their site.
 Service* ActiveServiceFor(Service* service, content::RenderFrameHost* frame) {
-  if (!service || !service->IsEnabled() || !frame ||
-      !frame->GetLastCommittedURL().SchemeIsHTTPOrHTTPS() ||
-      service->IsExcludedOnUi(TopHostOf(frame))) {
+  if (!service || !service->IsEnabled() || !frame) {
+    return nullptr;
+  }
+  const GURL top_site = TopSiteOf(frame);
+  if (!SourceFor(frame->GetLastCommittedOrigin(), top_site)
+           .SchemeIsHTTPOrHTTPS() ||
+      service->IsExcludedOnUi(top_site.host())) {
     return nullptr;
   }
   return service;
@@ -87,15 +94,11 @@ void CheckSocket(scoped_refptr<Matcher> matcher,
 
 void CountSocketBlock(content::RenderFrameHost* frame, const char* kind) {
   VLOG(1) << "AdBlock: blocked a " << kind;
-  if (frame->GetPage().IsPrimary()) {
-    if (auto* web_contents = content::WebContents::FromRenderFrameHost(frame)) {
-      TabHelper::GetOrCreate(web_contents)->AddStops(1);
-    }
-  }
+  TabHelper::AddStops(frame, 1);
 }
 
 void OnWebSocketChecked(
-    content::GlobalRenderFrameHostId frame_id,
+    content::WeakDocumentPtr document,
     content::ContentBrowserClient::WebSocketFactory factory,
     GURL url,
     net::SiteForCookies site_for_cookies,
@@ -105,9 +108,9 @@ void OnWebSocketChecked(
     content::ContentBrowserClient::WebSocketOptions options,
     AdBlockChromeWebSocket chrome,
     bool blocked) {
-  content::RenderFrameHost* frame = content::RenderFrameHost::FromID(frame_id);
+  content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
   if (!frame) {
-    // The frame that asked is gone: no socket may start for it.
+    // The document that asked is gone: no socket may start for it.
     return;
   }
   if (blocked) {
@@ -123,6 +126,7 @@ void OnWebSocketChecked(
 }
 
 void OnWebTransportChecked(
+    content::WeakDocumentPtr document,
     int process_id,
     int frame_routing_id,
     GURL url,
@@ -132,8 +136,7 @@ void OnWebTransportChecked(
     content::ContentBrowserClient::WillCreateWebTransportCallback callback,
     AdBlockChromeWebTransport chrome,
     bool blocked) {
-  content::RenderFrameHost* frame =
-      content::RenderFrameHost::FromID(process_id, frame_routing_id);
+  content::RenderFrameHost* frame = document.AsRenderFrameHostIfValid();
   if (!frame) {
     return;
   }
@@ -157,13 +160,14 @@ void MaybeProxyURLLoaderFactoryForAdBlock(
     content::ContentBrowserClient::URLLoaderFactoryType type,
     const url::Origin& request_initiator,
     const net::IsolationInfo& isolation_info,
+    ukm::SourceIdObj page_source_id,
     network::URLLoaderFactoryBuilder& factory_builder) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   if (!service || !service->IsEnabled()) {
     return;
   }
-  // The tab's counts exist before its first stop, so a page with none (or
-  // on an excluded site) still reports 0 and resets on navigation (§7.5).
+  // The tab's helper exists before the page commits, so that it can record
+  // whether the page started with blocking on (§7.5).
   if (frame) {
     if (auto* web_contents = content::WebContents::FromRenderFrameHost(frame)) {
       TabHelper::GetOrCreate(web_contents);
@@ -189,20 +193,22 @@ void MaybeProxyURLLoaderFactoryForAdBlock(
       return;
   }
   // §7.2 rule 4: an extension's, WebUI's or DevTools' own traffic.
-  if (!request_initiator.opaque() &&
-      !request_initiator.GetURL().SchemeIsHTTPOrHTTPS()) {
+  const GURL initiator_site = SiteOf(request_initiator);
+  if (initiator_site.is_valid() && !initiator_site.SchemeIsHTTPOrHTTPS()) {
     return;
   }
-  // §7.2: the top site, from the first source that exists.
-  std::string top_host;
-  if (isolation_info.top_frame_origin() &&
-      !isolation_info.top_frame_origin()->opaque()) {
-    top_host = HostOf(*isolation_info.top_frame_origin());
+  // §7.2: the top site, from the first source that exists. A document's own
+  // factory is made before its commit: |frame| can still hold the previous
+  // page then, but the isolation info is already the new page's.
+  GURL top_site;
+  if (isolation_info.top_frame_origin()) {
+    top_site = SiteOf(*isolation_info.top_frame_origin());
   } else if (frame) {
-    top_host = TopHostOf(frame);
+    top_site = TopSiteOf(frame);
   } else {
-    top_host = HostOf(request_initiator);
+    top_site = initiator_site;
   }
+  std::string top_host(top_site.host());
   if (service->IsExcludedOnUi(top_host)) {
     return;
   }
@@ -210,18 +216,20 @@ void MaybeProxyURLLoaderFactoryForAdBlock(
   AdBlockFactoryContext context;
   context.matcher = service->matcher();
   context.initiator = request_initiator;
-  if (!request_initiator.opaque()) {
-    context.initiator_url = request_initiator.GetURL();
-  }
+  context.initiator_url = SourceFor(request_initiator, top_site);
   context.top_host = std::move(top_host);
   context.subframe_navigation = subframe_navigation;
   if (frame) {
-    // A subframe navigation counts for the page that holds the frame.
-    content::RenderFrameHost* counting =
-        subframe_navigation ? frame->GetParentOrOuterDocument() : frame;
-    context.document = counting->GetWeakDocumentPtr();
-    context.frame_id = counting->GetGlobalId();
-    context.has_document = true;
+    // Only a document's own factory can be older than its page. The others
+    // come from a committed document.
+    content::RenderFrameHost* main = frame->GetOutermostMainFrame();
+    context.main_frame_id = main->GetGlobalId();
+    if (type == FactoryType::kDocumentSubResource) {
+      context.page_source_id = page_source_id.ToInt64();
+    } else if (!main->IsInLifecycleState(
+                   content::RenderFrameHost::LifecycleState::kPrerendering)) {
+      context.page_source_id = main->GetPageUkmSourceId();
+    }
   }
   VLOG(1) << "AdBlock: attached factory for type " << static_cast<int>(type);
   auto [receiver, remote] = factory_builder.Append();
@@ -258,14 +266,16 @@ void AdBlockCreateWebSocket(
   }
   auto reply = base::BindPostTask(
       content::GetUIThreadTaskRunner({}),
-      base::BindOnce(&OnWebSocketChecked, frame->GetGlobalId(),
+      base::BindOnce(&OnWebSocketChecked, frame->GetWeakDocumentPtr(),
                      std::move(factory), url, site_for_cookies, user_agent,
                      std::move(handshake_client), std::move(options),
                      std::move(chrome)));
+  const GURL top_site = TopSiteOf(frame);
   AdBlockMatcherTaskRunner()->PostTask(
       FROM_HERE,
       base::BindOnce(&CheckSocket, service->matcher(), url,
-                     frame->GetLastCommittedOrigin().GetURL(), TopHostOf(frame),
+                     SourceFor(frame->GetLastCommittedOrigin(), top_site),
+                     std::string(top_site.host()),
                      open_adblock::OpenRequestType::Websocket, request_start,
                      std::move(reply)));
 }
@@ -292,12 +302,15 @@ void AdBlockWillCreateWebTransport(
   }
   auto reply = base::BindPostTask(
       content::GetUIThreadTaskRunner({}),
-      base::BindOnce(&OnWebTransportChecked, process_id, frame_routing_id, url,
-                     initiator_origin, std::move(handshake_client),
-                     std::move(callback), std::move(chrome)));
+      base::BindOnce(&OnWebTransportChecked, frame->GetWeakDocumentPtr(),
+                     process_id, frame_routing_id, url, initiator_origin,
+                     std::move(handshake_client), std::move(callback),
+                     std::move(chrome)));
+  const GURL top_site = TopSiteOf(frame);
   AdBlockMatcherTaskRunner()->PostTask(
       FROM_HERE, base::BindOnce(&CheckSocket, service->matcher(), url,
-                                initiator_origin.GetURL(), TopHostOf(frame),
+                                SourceFor(initiator_origin, top_site),
+                                std::string(top_site.host()),
                                 open_adblock::OpenRequestType::Other,
                                 request_start, std::move(reply)));
 }

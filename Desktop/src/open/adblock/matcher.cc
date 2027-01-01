@@ -17,6 +17,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 #include "url/url_util.h"
 
 namespace open_desktop::adblock {
@@ -148,6 +149,10 @@ std::shared_ptr<const EngineHolder> MakeEngineHolder(
       });
 }
 
+GURL SiteOf(const url::Origin& origin) {
+  return origin.GetTupleOrPrecursorTupleIfOpaque().GetURL();
+}
+
 bool HostIsExcluded(const base::flat_set<std::string>& exclusions,
                     std::string_view host) {
   if (host.empty() || exclusions.empty()) {
@@ -248,9 +253,9 @@ open_adblock::OpenBlockerResult Matcher::Check(
   if (!engine_ || !url.is_valid()) {
     return {};
   }
-  const GURL& source = source_url.is_valid() ? source_url : url;
   return open_adblock::open_adblock_check(*engine_->engine, url.spec(),
-                                          source.spec(), type, max_input_bytes);
+                                          source_url.spec(), type,
+                                          max_input_bytes);
 }
 
 open_adblock::OpenCosmeticResources Matcher::Cosmetic(

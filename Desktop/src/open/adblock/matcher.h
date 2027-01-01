@@ -22,6 +22,9 @@
 #include "open/adblock/rust/src/lib.rs.h"
 
 class GURL;
+namespace url {
+class Origin;
+}
 
 namespace open_desktop::adblock {
 
@@ -61,6 +64,11 @@ struct EngineHolder {
 std::shared_ptr<const EngineHolder> MakeEngineHolder(
     rust::Box<open_adblock::OpenAdblockEngine> engine);
 
+// The site of |origin|. An opaque origin (a sandbox, also one from a CSP
+// header) keeps the site it was made from as its precursor. Empty if it has
+// none. The site switch stores the page URL's host, which is the same.
+GURL SiteOf(const url::Origin& origin);
+
 // An excluded domain covers the site and its subdomains.
 bool HostIsExcluded(const base::flat_set<std::string>& exclusions,
                     std::string_view host);
@@ -94,7 +102,7 @@ class Matcher : public base::RefCountedThreadSafe<Matcher> {
   // enabled, an engine loaded, and |top_host| not excluded.
   bool IsActiveFor(std::string_view top_host) const;
   // One network check (G-1: never on the UI or IO thread). A null engine
-  // or an invalid URL allows.
+  // or an invalid URL allows. An empty source counts as a third party.
   open_adblock::OpenBlockerResult Check(const GURL& url,
                                         const GURL& source_url,
                                         open_adblock::OpenRequestType type,
