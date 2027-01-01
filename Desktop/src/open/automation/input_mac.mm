@@ -16,6 +16,8 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/layout/browser_view_layout_params.h"
 #include "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "open/chrome_views.h"
@@ -23,8 +25,10 @@
 #include "open/panels.h"
 #include "open/site_control.h"
 #include "open/surfaces.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/base/base_window.h"
 #include "ui/base/hit_test.h"
+#include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_code_conversion_mac.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
@@ -363,22 +367,47 @@ base::DictValue SendDrag(BrowserWindowInterface* window,
   [hit mouseDown:down];
   if (!weak || widget->IsClosed())
     return Error("not_visible", "Window closed during drag");
+  const auto to_screen =
+      widget->GetClientAreaBoundsInScreen().OffsetFromOrigin();
   for (int i = 1; i <= steps; ++i) {
     const double t = static_cast<double>(i) / steps;
-    const gfx::Point cur(
-        base::ClampRound(from.x() + (to.x() - from.x()) * t),
-        base::ClampRound(from.y() + (to.y() - from.y()) * t));
-    NSEvent* move =
-        [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
-                           location:to_window(cur)
-                      modifierFlags:0
-                          timestamp:NSProcessInfo.processInfo.systemUptime
-                       windowNumber:native.windowNumber
-                            context:nil
-                        eventNumber:0
-                         clickCount:1
-                           pressure:1];
-    [hit mouseDragged:move];
+    const gfx::Point cur(base::ClampRound(from.x() + (to.x() - from.x()) * t),
+                         base::ClampRound(from.y() + (to.y() - from.y()) * t));
+    // Synthetic events never set NSEvent.pressedMouseButtons. Widget
+    // therefore has no capture and treats a drag as an ordinary hover. Send
+    // the move to the same RootView that handled the native press.
+    if (hit == content) {
+      ui::MouseEvent move(ui::EventType::kMouseDragged, gfx::PointF(cur),
+                          gfx::PointF(cur), base::TimeTicks::Now(),
+                          ui::EF_LEFT_MOUSE_BUTTON, 0);
+      widget->GetRootView()->OnMouseDragged(move);
+    } else if (auto* sidebar = VisibleSidebar(view);
+               sidebar && sidebar->web_contents() &&
+               sidebar->GetBoundsInScreen().Contains(from + to_screen)) {
+      // Blink also reads the physical button mask for native moves. Preserve
+      // the button held between mouseDown: and mouseUp: in the sidebar.
+      const auto screen = cur + to_screen;
+      const auto local =
+          screen - sidebar->GetBoundsInScreen().OffsetFromOrigin();
+      sidebar->web_contents()
+          ->GetPrimaryMainFrame()
+          ->GetRenderWidgetHost()
+          ->ForwardMouseEvent(blink::WebMouseEvent(
+              blink::WebInputEvent::Type::kMouseMove, gfx::PointF(local),
+              gfx::PointF(screen), blink::WebMouseEvent::Button::kLeft, 0,
+              blink::WebInputEvent::kLeftButtonDown, base::TimeTicks::Now()));
+    } else {
+      [hit mouseDragged:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
+                                           location:to_window(cur)
+                                      modifierFlags:0
+                                          timestamp:NSProcessInfo.processInfo
+                                                        .systemUptime
+                                       windowNumber:native.windowNumber
+                                            context:nil
+                                        eventNumber:0
+                                         clickCount:1
+                                           pressure:1]];
+    }
     if (!weak || widget->IsClosed())
       return Error("not_visible", "Window closed during drag");
   }

@@ -1,11 +1,10 @@
 """End-to-end flows for small daily-use features on the Mac build lane.
 
 Run: daily_small_flows.py --open-binary /path/to/chrome [flow ...]
-
-NOT VERIFIED: written for the Mac build lane; not run on this Linux VM.
 """
 
 import argparse
+import json
 import sys
 import time
 import traceback
@@ -19,14 +18,14 @@ from scenarios.p1 import panel_read
 
 
 def _install_video(browser, window, tab, *, width=320, height=180, muted=False):
-    """Mount a live audible (or muted) video element and start it with a real click."""
+    """Record a local clip and start audible or muted playback with a real click."""
     js = f"""(() => {{
       const canvas = document.createElement('canvas');
       canvas.width = {width};
       canvas.height = {height};
       const ctx = canvas.getContext('2d');
       let tick = 0;
-      window.__drawTimer = setInterval(() => {{
+      const drawTimer = setInterval(() => {{
         ctx.fillStyle = tick++ % 2 ? '#336699' : '#994422';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
       }}, 100);
@@ -52,9 +51,19 @@ def _install_video(browser, window, tab, *, width=320, height=180, muted=False):
         gain.connect(dest);
         osc.start();
         for (const t of dest.stream.getAudioTracks()) stream.addTrack(t);
-        video.srcObject = stream;
+        // Chromium classifies a MediaStream as one-shot. Record more than
+        // five seconds for a persistent media session eligible for auto PiP.
+        const recorder = new MediaRecorder(stream);
+        const blob = new Promise(resolve => recorder.ondataavailable = e => resolve(e.data));
+        recorder.start();
+        setTimeout(() => recorder.stop(), 6500);
+        video.src = URL.createObjectURL(await blob);
+        video.loop = true;
+        clearInterval(drawTimer);
+        stream.getTracks().forEach(track => track.stop());
+        await ac.close();
         await video.play();
-        window.__started = true;
+        video.dataset.started = "true";
       }};
       document.body.replaceChildren(btn, video);
       return true;
@@ -64,8 +73,9 @@ def _install_video(browser, window, tab, *, width=320, height=180, muted=False):
     browser.call("input.click", window=window,
                  target={"surface": "page", "tab": tab, "selector": "#start-video"})
     wait_until(
-        lambda: browser.call("page.eval", target={"tab": tab}, js="Boolean(window.__started)"),
-        timeout=8, what="video started",
+        lambda: browser.call("page.eval", target={"tab": tab},
+                             js="document.querySelector('video').dataset.started === 'true'"),
+        timeout=8, what="6.5 second recording complete and video started",
     )
 
 
@@ -134,11 +144,10 @@ class Flows:
 
     def downloads_deleted(self):
         dl_dir = self.browser.profile_dir / "dl-test"
-        dl_dir.mkdir(exist_ok=True)
-        self.call("pref.set", name="download.default_directory", value=str(dl_dir))
-        self.call("tab.open", window=self.window, url=self.fixtures.url("download/missing-check.txt"),
-                  space=self.space, foreground=True)
-        dl_file = dl_dir / "missing-check.txt"
+        tab = self._open_loopback("p/little-1")
+        self.call("input.click", window=self.window,
+                  target={"surface": "page", "tab": tab, "selector": "#save"})
+        dl_file = dl_dir / "receipt.txt"
         wait_until(lambda: dl_file.exists() and dl_file.stat().st_size > 0, timeout=10,
                    what="download finished on disk")
         # Remove the file externally before opening Library Downloads.
@@ -149,7 +158,7 @@ class Flows:
                 self.browser, self.window, "library",
                 """(() => {
                   const row = [...document.querySelectorAll('.download-row')]
-                    .find(r => r.textContent.includes('missing-check.txt'));
+                    .find(r => r.textContent.includes('receipt.txt'));
                   return row ? row.querySelector('.dl-badge')?.textContent?.trim() : '';
                 })()""",
             ) == "Deleted",
@@ -253,17 +262,22 @@ class Flows:
             lambda: self.call("ui.state", window=little_win)["content"]["tab"], what="page of the Little window",
         )
         self.browser.wait_for_load(little_tab, expected_url=local_url)
-        ui = self.call("ui.state", window=little_win)
+        ui = self.call("site_control.state", window=little_win)
         assert ui["developer_toolbar_height"] == 0, f"dev toolbar shown in Little window: {ui}"
 
         # 2. Importing a shared Space from a Little window closes it and shows the Space in main.
         share_id = "AAAA-BBBB-CCCC-DDDD"
-        self.fixtures.shares[share_id] = {
-            "version": "1",
-            "shared": {
-                "type": "space",
-                "name": "From Little",
-                "items": [{"url": self.fixtures.url("p/shared-page"), "label": "Shared Page"}],
+        self.fixtures.share_store[share_id] = {
+            "id": share_id,
+            "name": "Tester",
+            "data": {
+                "version": "1",
+                "shared": {
+                    "type": "space",
+                    "name": "From Little",
+                    "items": [{"type": "tab", "url": self.fixtures.url("p/shared-page"),
+                               "label": "Shared Page", "isPinned": False}],
+                },
             },
         }
         self.call("pref.set", name="share.base_url", value=self.fixtures.origin)
@@ -278,11 +292,14 @@ class Flows:
             lambda: all(w["id"] != little_win for w in self.call("window.list")),
             timeout=8, what="Little window closed after shared Space import",
         )
+
+        def imported_space_active():
+            tree = self.call("sidebar.tree", window=self.window)
+            return any(sp["name"] == "From Little" and sp["id"] == tree["active_space"]
+                       for sp in tree["spaces"])
+
         wait_until(
-            lambda: any(
-                sp["name"] == "From Little" and sp["active"]
-                for sp in self.call("sidebar.tree", window=self.window)["spaces"]
-            ),
+            imported_space_active,
             timeout=8, what="imported Space active in main window",
         )
 
@@ -307,6 +324,14 @@ def main():
                         "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
         )
         try:
+            if name == "downloads_deleted":
+                downloads = browser.profile_dir / "dl-test"
+                downloads.mkdir()
+                prefs = browser.profile_dir / "Default" / "Preferences"
+                prefs.parent.mkdir(exist_ok=True)
+                prefs.write_text(json.dumps({"download": {
+                    "default_directory": str(downloads), "prompt_for_download": False,
+                }}))
             browser.launch()
             getattr(Flows(browser, fixtures), name)()
             print(name, "PASS", flush=True)

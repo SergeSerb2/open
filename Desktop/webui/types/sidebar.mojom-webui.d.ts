@@ -263,7 +263,7 @@ export interface SidebarRemote {
   rendered(revision: number): void;
   setHold(hold: SidebarHold, enabled: boolean): void;
   dismiss(): void;
-  activate(id: string): void;
+  activate(id: string, toggleSelection: boolean): void;
   toggleSplit(id: string): void;
   close(id: string): void;
   dropLink(id: string, url: string): Promise<{ accepted: boolean }>;

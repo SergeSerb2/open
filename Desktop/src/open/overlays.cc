@@ -783,6 +783,7 @@ void RunTabMenuItem(BrowserView* browser_view,
       }
     }
     strip->SetSelectionFromModel(std::move(model));
+    spaces.NotifyChanged();
   } else if (id == "close") {
     CloseTab(tab);
   } else if (id == "close-duplicates") {

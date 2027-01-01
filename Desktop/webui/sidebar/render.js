@@ -766,7 +766,7 @@ export function mountSidebar(sidebar, actions) {
                 return;
         }
         if (tabId) {
-            actions.activate(tabId, event.altKey);
+            actions.activate(tabId, event.altKey, accelHeld(event));
         }
     });
     // Enter or Space activates a focused tab or toggles a folder;
