@@ -11,9 +11,11 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "content/public/browser/browser_thread.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
@@ -50,11 +52,14 @@ class CosmeticsHost final : public mojom::AdBlockCosmetics {
       return;
     }
     // A cold engine must not stall the renderer or miss the first page.
+    // ColdHoldQueue lives on AdBlockMatcherTaskRunner(); bounce back here
+    // once the engine loads or the hold expires.
+    const GURL top_site = SiteOf(top_origin);
     if (matcher_ && document_url.SchemeIsHTTPOrHTTPS() &&
-        SiteOf(top_origin).SchemeIsHTTPOrHTTPS() &&
-        matcher_->NeedsFirstEngineHold(SiteOf(top_origin).host())) {
-      matcher_->HoldForFirstEngine(
-          std::string(SiteOf(top_origin).host()), base::TimeTicks::Now(),
+        top_site.SchemeIsHTTPOrHTTPS() &&
+        matcher_->NeedsFirstEngineHold(top_site.host())) {
+      auto resume = base::BindPostTask(
+          AdBlockCosmeticsTaskRunner(),
           base::BindOnce(
               [](scoped_refptr<Matcher> matcher, GURL url, url::Origin top,
                  GetDocumentCosmeticsCallback done, bool expired) {
@@ -66,6 +71,11 @@ class CosmeticsHost final : public mojom::AdBlockCosmetics {
                     .GetDocumentCosmetics(url, top, std::move(done));
               },
               matcher_, document_url, top_origin, std::move(callback)));
+      AdBlockMatcherTaskRunner()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&Matcher::HoldForFirstEngine, matcher_,
+                         std::string(top_site.host()), base::TimeTicks::Now(),
+                         std::move(resume)));
       return;
     }
     if (!document_url.SchemeIsHTTPOrHTTPS() || !ActiveFor(top_origin)) {

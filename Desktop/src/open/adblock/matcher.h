@@ -16,8 +16,9 @@
 #include "base/functional/callback.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/sequence_checker.h"
+#include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/thread_annotations.h"
 #include "base/time/time.h"
 #include "open/adblock/rust/src/lib.rs.h"
 
@@ -38,12 +39,11 @@ inline constexpr auto kColdHoldLimit = base::Milliseconds(1500);
 // Process-wide sequences (adblock-fork §7.6, D-12). Each is created on first
 // use; creating one starts no thread.
 //
-// The matcher sequence (USER_BLOCKING, SKIP_ON_SHUTDOWN) runs every engine
-// call: proxies, loaders, checks, cosmetic queries and matcher state updates.
-// The two accessors return that one runner until the priority lane exists
-// (§7.6 lane rule 2): the cosmetics host and the service's state updates use
-// AdBlockCosmeticsTaskRunner(); proxies and sockets use
-// AdBlockMatcherTaskRunner().
+// The matcher sequence (USER_BLOCKING, SKIP_ON_SHUTDOWN) runs network checks,
+// proxies, sockets and the cold-hold queue. The cosmetics sequence
+// (USER_VISIBLE, SKIP_ON_SHUTDOWN) runs document and generic cosmetic queries
+// concurrently against the Send + Sync Rust engine so cosmetics never serialize
+// behind or stall network checks.
 scoped_refptr<base::SequencedTaskRunner> AdBlockMatcherTaskRunner();
 scoped_refptr<base::SequencedTaskRunner> AdBlockCosmeticsTaskRunner();
 // The build runner (MayBlock, USER_VISIBLE, CONTINUE_ON_SHUTDOWN): input
@@ -73,18 +73,21 @@ GURL SiteOf(const url::Origin& origin);
 bool HostIsExcluded(const base::flat_set<std::string>& exclusions,
                     std::string_view host);
 
-// One Profile's matching state (adblock-fork §6.3, §6.7). Construction and
-// the reference count are thread-safe; everything else runs on the matcher
-// sequence. Proxies, loaders and the cosmetics host keep a reference, so
-// nothing off the UI thread holds a UI-bound pointer (review 100-8).
+// One Profile's matching state (adblock-fork §6.3, §6.7). Thread-safe across
+// UI state updates, the matcher sequence (network checks, cold holds) and the
+// cosmetics sequence (cosmetic queries). Proxies, loaders and the cosmetics
+// host keep a reference, so nothing off the UI thread holds a UI-bound pointer
+// (review 100-8).
 class Matcher : public base::RefCountedThreadSafe<Matcher> {
  public:
   Matcher();
   Matcher(const Matcher&) = delete;
   Matcher& operator=(const Matcher&) = delete;
 
-  // State updates, posted by the UI-thread service. The old engine
-  // reference drops here; its deleter frees it on the build runner.
+  // Thread-safe state updates, called by the UI-thread service/lists so both
+  // the matcher and cosmetics sequences observe changes immediately. Any old
+  // engine reference drops outside the lock; its deleter frees it on the build
+  // runner.
   void SetEngine(std::shared_ptr<const EngineHolder> engine);
   void SetEnabled(bool enabled);
   void SetExclusions(base::flat_set<std::string> normalized_domains);
@@ -101,12 +104,14 @@ class Matcher : public base::RefCountedThreadSafe<Matcher> {
 
   // enabled, an engine loaded, and |top_host| not excluded.
   bool IsActiveFor(std::string_view top_host) const;
-  // One network check (G-1: never on the UI or IO thread). A null engine
-  // or an invalid URL allows. An empty source counts as a third party.
+  // One network check (G-1: never on the UI or IO thread; matcher sequence). A
+  // null engine or an invalid URL allows. An empty source counts as third
+  // party.
   open_adblock::OpenBlockerResult Check(const GURL& url,
                                         const GURL& source_url,
                                         open_adblock::OpenRequestType type,
                                         uint32_t max_input_bytes) const;
+  // Cosmetics sequence only.
   open_adblock::OpenCosmeticResources Cosmetic(const GURL& document_url) const;
   std::vector<std::string> HiddenSelectors(
       const std::vector<std::string>& classes,
@@ -116,15 +121,18 @@ class Matcher : public base::RefCountedThreadSafe<Matcher> {
  private:
   class ColdHoldQueue;
   static ColdHoldQueue& ColdHolds();
+  std::shared_ptr<const EngineHolder> CurrentEngine() const;
+  void NotifyColdHolds();
   friend class base::RefCountedThreadSafe<Matcher>;
   ~Matcher();
 
-  SEQUENCE_CHECKER(sequence_checker_);
-  std::shared_ptr<const EngineHolder> engine_;
-  bool enabled_ = false;
-  bool first_load_pending_ = false;
-  bool initial_load_completed_ = false;
-  base::flat_set<std::string> exclusions_;
+  mutable base::Lock state_lock_;
+  std::shared_ptr<const EngineHolder> engine_ GUARDED_BY(state_lock_);
+  bool enabled_ GUARDED_BY(state_lock_) = false;
+  bool first_load_pending_ GUARDED_BY(state_lock_) = false;
+  bool initial_load_completed_ GUARDED_BY(state_lock_) = false;
+  std::shared_ptr<const base::flat_set<std::string>> exclusions_
+      GUARDED_BY(state_lock_);
 };
 
 }  // namespace open_desktop::adblock

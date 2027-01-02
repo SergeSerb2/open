@@ -8,6 +8,7 @@
 #include <list>
 #include <utility>
 
+#include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
@@ -29,6 +30,14 @@ scoped_refptr<base::SequencedTaskRunner>& MatcherRunner() {
   static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
       base::ThreadPool::CreateSequencedTaskRunner(
           {base::TaskPriority::USER_BLOCKING,
+           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
+  return *runner;
+}
+
+scoped_refptr<base::SequencedTaskRunner>& CosmeticsRunner() {
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::TaskPriority::USER_VISIBLE,
            base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
   return *runner;
 }
@@ -120,8 +129,7 @@ scoped_refptr<base::SequencedTaskRunner> AdBlockMatcherTaskRunner() {
 }
 
 scoped_refptr<base::SequencedTaskRunner> AdBlockCosmeticsTaskRunner() {
-  // §7.6 lane rule 2: the same runner until the priority lane exists.
-  return MatcherRunner();
+  return CosmeticsRunner();
 }
 
 scoped_refptr<base::SequencedTaskRunner> AdBlockBuildTaskRunner() {
@@ -135,7 +143,6 @@ scoped_refptr<base::SequencedTaskRunner> AdBlockBuildTaskRunner() {
 EngineHolder::EngineHolder(rust::Box<open_adblock::OpenAdblockEngine> engine)
     : engine(std::move(engine)) {
   DCHECK(AdBlockBuildTaskRunner()->RunsTasksInCurrentSequence());
-  open_adblock::open_adblock_warm_regexes(*this->engine);
 }
 EngineHolder::~EngineHolder() = default;
 
@@ -184,53 +191,101 @@ bool HostIsExcluded(const base::flat_set<std::string>& exclusions,
   return false;
 }
 
-Matcher::Matcher() {
-  // Made on the UI thread; used on the matcher sequence.
-  DETACH_FROM_SEQUENCE(sequence_checker_);
-}
+Matcher::Matcher() = default;
 
 Matcher::~Matcher() = default;
 
+std::shared_ptr<const EngineHolder> Matcher::CurrentEngine() const {
+  base::AutoLock lock(state_lock_);
+  return engine_;
+}
+
+void Matcher::NotifyColdHolds() {
+  if (AdBlockMatcherTaskRunner()->RunsTasksInCurrentSequence()) {
+    ColdHolds().FinishReady(this);
+    return;
+  }
+  AdBlockMatcherTaskRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](scoped_refptr<Matcher> matcher) {
+            ColdHolds().FinishReady(matcher.get());
+          },
+          base::WrapRefCounted(this)));
+}
+
 void Matcher::SetEngine(std::shared_ptr<const EngineHolder> engine) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  engine_ = std::move(engine);
-  initial_load_completed_ |= !!engine_;
-  ColdHolds().FinishReady(this);
+  std::shared_ptr<const EngineHolder> old_engine;
+  {
+    base::AutoLock lock(state_lock_);
+    old_engine = std::exchange(engine_, std::move(engine));
+    initial_load_completed_ |= !!engine_;
+  }
+  old_engine.reset();
+  NotifyColdHolds();
 }
 
 void Matcher::SetEnabled(bool enabled) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  enabled_ = enabled;
-  if (!enabled) {
-    ColdHolds().FinishReady(this);
+  bool changed = false;
+  {
+    base::AutoLock lock(state_lock_);
+    changed = (enabled_ != enabled);
+    enabled_ = enabled;
+  }
+  if (changed && !enabled) {
+    NotifyColdHolds();
   }
 }
 
 void Matcher::SetExclusions(base::flat_set<std::string> normalized_domains) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  exclusions_ = std::move(normalized_domains);
-  ColdHolds().FinishReady(this);
+  std::shared_ptr<const base::flat_set<std::string>> next_exclusions;
+  if (!normalized_domains.empty()) {
+    next_exclusions = std::make_shared<const base::flat_set<std::string>>(
+        std::move(normalized_domains));
+  }
+  std::shared_ptr<const base::flat_set<std::string>> old_exclusions;
+  bool had_or_has = false;
+  {
+    base::AutoLock lock(state_lock_);
+    had_or_has = !!exclusions_ || !!next_exclusions;
+    old_exclusions = std::exchange(exclusions_, std::move(next_exclusions));
+  }
+  old_exclusions.reset();
+  if (had_or_has) {
+    NotifyColdHolds();
+  }
 }
 
 void Matcher::SetFirstLoadPending(bool pending, bool completed) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  first_load_pending_ = pending;
-  initial_load_completed_ |= completed;
+  {
+    base::AutoLock lock(state_lock_);
+    first_load_pending_ = pending;
+    initial_load_completed_ |= completed;
+  }
   if (!pending) {
-    ColdHolds().FinishReady(this);
+    NotifyColdHolds();
   }
 }
 
 bool Matcher::NeedsFirstEngineHold(std::string_view top_host) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return enabled_ && !initial_load_completed_ && !engine_ &&
-         first_load_pending_ && !HostIsExcluded(exclusions_, top_host);
+  std::shared_ptr<const base::flat_set<std::string>> exclusions;
+  {
+    base::AutoLock lock(state_lock_);
+    if (!enabled_ || initial_load_completed_ || engine_ ||
+        !first_load_pending_) {
+      return false;
+    }
+    if (exclusions_ && !exclusions_->empty()) {
+      exclusions = exclusions_;
+    }
+  }
+  return !exclusions || !HostIsExcluded(*exclusions, top_host);
 }
 
 void Matcher::HoldForFirstEngine(std::string top_host,
                                  base::TimeTicks request_start,
                                  base::OnceCallback<void(bool)> resume) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  DCHECK(AdBlockMatcherTaskRunner()->RunsTasksInCurrentSequence());
   if (!NeedsFirstEngineHold(top_host)) {
     std::move(resume).Run(false);
     return;
@@ -240,8 +295,17 @@ void Matcher::HoldForFirstEngine(std::string top_host,
 }
 
 bool Matcher::IsActiveFor(std::string_view top_host) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return enabled_ && engine_ && !HostIsExcluded(exclusions_, top_host);
+  std::shared_ptr<const base::flat_set<std::string>> exclusions;
+  {
+    base::AutoLock lock(state_lock_);
+    if (!enabled_ || !engine_) {
+      return false;
+    }
+    if (exclusions_ && !exclusions_->empty()) {
+      exclusions = exclusions_;
+    }
+  }
+  return !exclusions || !HostIsExcluded(*exclusions, top_host);
 }
 
 open_adblock::OpenBlockerResult Matcher::Check(
@@ -249,22 +313,30 @@ open_adblock::OpenBlockerResult Matcher::Check(
     const GURL& source_url,
     open_adblock::OpenRequestType type,
     uint32_t max_input_bytes) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!engine_ || !url.is_valid()) {
+  DCHECK(AdBlockMatcherTaskRunner()->RunsTasksInCurrentSequence());
+  if (!url.is_valid()) {
     return {};
   }
-  return open_adblock::open_adblock_check(*engine_->engine, url.spec(),
+  const auto engine = CurrentEngine();
+  if (!engine) {
+    return {};
+  }
+  return open_adblock::open_adblock_check(*engine->engine, url.spec(),
                                           source_url.spec(), type,
                                           max_input_bytes);
 }
 
 open_adblock::OpenCosmeticResources Matcher::Cosmetic(
     const GURL& document_url) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!engine_ || !document_url.is_valid()) {
+  DCHECK(AdBlockCosmeticsTaskRunner()->RunsTasksInCurrentSequence());
+  if (!document_url.is_valid()) {
     return {};
   }
-  return open_adblock::open_adblock_cosmetic(*engine_->engine,
+  const auto engine = CurrentEngine();
+  if (!engine) {
+    return {};
+  }
+  return open_adblock::open_adblock_cosmetic(*engine->engine,
                                              document_url.spec());
 }
 
@@ -272,8 +344,9 @@ std::vector<std::string> Matcher::HiddenSelectors(
     const std::vector<std::string>& classes,
     const std::vector<std::string>& ids,
     const std::vector<std::string>& exceptions) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!engine_) {
+  DCHECK(AdBlockCosmeticsTaskRunner()->RunsTasksInCurrentSequence());
+  const auto engine = CurrentEngine();
+  if (!engine) {
     return {};
   }
   // Tokens come from pages: invalid UTF-8 becomes U+FFFD.
@@ -289,7 +362,7 @@ std::vector<std::string> Matcher::HiddenSelectors(
   const rust::Vec<rust::String> rust_exceptions = to_rust(exceptions);
   open_adblock::OpenHiddenSelectors hidden =
       open_adblock::open_adblock_hidden_selectors(
-          *engine_->engine,
+          *engine->engine,
           rust::Slice<const rust::String>(rust_classes.data(),
                                           rust_classes.size()),
           rust::Slice<const rust::String>(rust_ids.data(), rust_ids.size()),

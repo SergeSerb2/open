@@ -83,8 +83,9 @@ std::vector<std::string> ReadTokens(v8::Isolate* isolate,
 
 RendererAgent::RendererAgent(content::RenderFrame* frame)
     : content::RenderFrameObserver(frame) {
-  // Bind before navigation; no synchronous call or query at frame creation.
-  Pipe();
+  // Bind Pipe() lazily in DidCreateDocumentElement() for HTTP(S) documents
+  // only, so chrome://, about:blank and other non-HTTP(S) frames never bind
+  // a host cosmetics receiver.
 }
 
 RendererAgent::~RendererAgent() = default;

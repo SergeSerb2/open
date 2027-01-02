@@ -102,8 +102,7 @@ void Service::Shutdown() {
   prefs_.RemoveAll();
   subscription_ = {};
   lists_.reset();
-  AdBlockMatcherTaskRunner()->PostTask(
-      FROM_HERE, base::BindOnce(&Matcher::SetEnabled, matcher_, false));
+  matcher_->SetEnabled(false);
 }
 
 bool Service::IsEnabled() const {
@@ -118,8 +117,7 @@ bool Service::MayDownloadLists() const {
 
 void Service::UpdateEnabled() {
   const bool enabled = IsEnabled();
-  AdBlockMatcherTaskRunner()->PostTask(
-      FROM_HERE, base::BindOnce(&Matcher::SetEnabled, matcher_, enabled));
+  matcher_->SetEnabled(enabled);
   if (enabled) {
     auto* owner = lists_ ? this : Get(profile_->GetOriginalProfile());
     owner->lists_->Start();
@@ -134,9 +132,7 @@ void Service::UpdateExclusions() {
       exclusions_.insert(entry.GetString());
     }
   }
-  AdBlockMatcherTaskRunner()->PostTask(
-      FROM_HERE,
-      base::BindOnce(&Matcher::SetExclusions, matcher_, exclusions_));
+  matcher_->SetExclusions(exclusions_);
   ResetFactories();
 }
 
