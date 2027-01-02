@@ -172,6 +172,10 @@ mod ffi {
             engine: &mut OpenAdblockEngine,
             dat: &[u8],
         ) -> bool;
+        fn open_adblock_deserialize_trusted(
+            engine: &mut OpenAdblockEngine,
+            dat: &[u8],
+        ) -> bool;
         fn open_adblock_check(
             engine: &OpenAdblockEngine,
             url: &str,
@@ -186,7 +190,6 @@ mod ffi {
             ids: &[String],
             exceptions: &[String],
         ) -> OpenHiddenSelectors;
-        fn open_adblock_warm_regexes(engine: &OpenAdblockEngine) -> u64;
         fn open_adblock_regex_program_memory_usage(engine: &OpenAdblockEngine) -> u64;
     }
 }
@@ -353,6 +356,18 @@ fn take_length(rest: &mut &[u8], size: usize) -> Option<u64> {
     Some(head.iter().fold(0u64, |value, byte| (value << 8) | u64::from(*byte)))
 }
 
+/// Checks the 5-byte crate DAT header (magic + format version 0). Kept in
+/// both verified and trusted paths so a truncated 4-byte DAT never hits the
+/// crate's unchecked version index (`data_format/mod.rs`, review 98-3).
+fn check_dat_header(dat: &[u8]) -> Result<&[u8], &'static str> {
+    let body = dat.strip_prefix(&DAT_MAGIC).ok_or("magic")?;
+    let (&version, rest) = body.split_first().ok_or("short")?;
+    if version != 0 {
+        return Err("version");
+    }
+    Ok(rest)
+}
+
 /// Reviews R2-1 and R3-1: walks the DAT before the crate reads it.
 /// `rmp-serde` allocates a string or binary buffer of the length the stream
 /// declares before it reads the bytes (`decode.rs:870`), so a 14-byte DAT
@@ -367,11 +382,7 @@ fn take_length(rest: &mut &[u8], size: usize) -> Option<u64> {
 /// DAT's size. No allocation and no recursion here: one pass with a
 /// fixed-size stack of pending counts. Err names the first problem.
 fn check_dat(dat: &[u8]) -> Result<(), &'static str> {
-    let body = dat.strip_prefix(&DAT_MAGIC).ok_or("magic")?;
-    let (&version, mut rest) = body.split_first().ok_or("short")?;
-    if version != 0 {
-        return Err("version");
-    }
+    let mut rest = check_dat_header(dat)?;
     // Values still to read at each open level; the crate reads one value.
     let mut pending = [0u64; MAX_DAT_DEPTH + 1];
     pending[0] = 1;
@@ -429,14 +440,7 @@ fn check_dat(dat: &[u8]) -> Result<(), &'static str> {
     }
 }
 
-/// Only a complete, bounded DAT may reach the decoder.
-pub fn open_adblock_deserialize(
-    engine: &mut OpenAdblockEngine,
-    dat: &[u8],
-) -> bool {
-    if check_dat(dat).is_err() {
-        return false;
-    }
+fn deserialize_inner(engine: &mut OpenAdblockEngine, dat: &[u8]) -> bool {
     match engine.inner.deserialize(dat) {
         Ok(()) => {
             engine.inner.share_deserialized_filters();
@@ -449,6 +453,30 @@ pub fn open_adblock_deserialize(
             false
         }
     }
+}
+
+/// Only a complete, bounded DAT may reach the decoder (untrusted disk caches
+/// and downloaded list builds).
+pub fn open_adblock_deserialize(
+    engine: &mut OpenAdblockEngine,
+    dat: &[u8],
+) -> bool {
+    if check_dat(dat).is_err() {
+        return false;
+    }
+    deserialize_inner(engine, dat)
+}
+
+/// Compiled-in `IDR_OPEN_ADBLOCK` fast path: skips the ~2M-node `check_dat`
+/// MessagePack walk while keeping the O(1) 5-byte header guard.
+pub fn open_adblock_deserialize_trusted(
+    engine: &mut OpenAdblockEngine,
+    dat: &[u8],
+) -> bool {
+    if check_dat_header(dat).is_err() {
+        return false;
+    }
+    deserialize_inner(engine, dat)
 }
 
 fn crate_request_type(request_type: OpenRequestType) -> &'static str {
@@ -750,11 +778,6 @@ pub fn open_adblock_hidden_selectors(
 fn _assert_send_sync() {
     fn is_send_sync<T: Send + Sync>() {}
     is_send_sync::<OpenAdblockEngine>();
-}
-
-/// Called only on the background build runner, before publishing the engine.
-pub fn open_adblock_warm_regexes(engine: &OpenAdblockEngine) -> u64 {
-    engine.inner.warm_network_regexes() as u64
 }
 
 pub fn open_adblock_regex_program_memory_usage(engine: &OpenAdblockEngine) -> u64 {

@@ -44,7 +44,7 @@ class Lists {
 
  private:
   struct Snapshot;
-  static Snapshot Read(std::string_view bytes);
+  static Snapshot Read(std::string_view bytes, bool trusted);
   static Snapshot Load(base::FilePath path, bool local);
   static Snapshot Build(base::FilePath path,
                         bool local,

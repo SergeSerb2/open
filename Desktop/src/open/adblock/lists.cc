@@ -99,12 +99,8 @@ std::string Prefix() {
 
 void Install(scoped_refptr<Matcher> matcher,
              std::shared_ptr<const EngineHolder> engine) {
-  AdBlockMatcherTaskRunner()->PostTask(
-      FROM_HERE,
-      base::BindOnce(&Matcher::SetEngine, matcher, std::move(engine)));
-  AdBlockMatcherTaskRunner()->PostTask(
-      FROM_HERE,
-      base::BindOnce(&Matcher::SetFirstLoadPending, matcher, false, true));
+  matcher->SetEngine(std::move(engine));
+  matcher->SetFirstLoadPending(false, true);
 }
 
 }  // namespace
@@ -116,17 +112,25 @@ struct Lists::Snapshot {
 };
 
 // The digest, then the format line, the versions line and the engine's data.
-Lists::Snapshot Lists::Read(std::string_view bytes) {
+// Only the compiled-in IDR_OPEN_ADBLOCK resource may pass |trusted| = true to
+// skip SHA-256 and the ~2M-node MessagePack pre-walk; disk caches and updates
+// always verify both.
+Lists::Snapshot Lists::Read(std::string_view bytes, bool trusted) {
   // Bind the digest to the exact bridge format as well as the data.
   const auto prefix = Prefix();
   constexpr size_t versions_size = 2 * kVersionSize + 2;
   if (bytes.size() <= 64 + prefix.size() + versions_size ||
-      bytes.substr(0, 64) !=
-          base::HexEncodeLower(crypto::hash::Sha256(bytes.substr(64))) ||
-      !bytes.substr(64).starts_with(prefix)) {
+      !bytes.substr(64).starts_with(prefix) ||
+      (!trusted &&
+       bytes.substr(0, 64) !=
+           base::HexEncodeLower(crypto::hash::Sha256(bytes.substr(64))))) {
     return {};
   }
   bytes.remove_prefix(64 + prefix.size());
+  if (bytes.substr(kVersionSize, 1) != " " ||
+      bytes.substr(versions_size - 1, 1) != "\n") {
+    return {};
+  }
   ListVersions versions{
       std::string(bytes.substr(0, kVersionSize)),
       std::string(bytes.substr(kVersionSize + 1, kVersionSize))};
@@ -135,10 +139,12 @@ Lists::Snapshot Lists::Read(std::string_view bytes) {
   }
   bytes.remove_prefix(versions_size);
   auto engine = open_adblock::open_adblock_create_empty();
-  if (!open_adblock::open_adblock_deserialize(
-          *engine,
-          rust::Slice<const uint8_t>(
-              reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))) {
+  const rust::Slice<const uint8_t> dat(
+      reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+  const bool loaded =
+      trusted ? open_adblock::open_adblock_deserialize_trusted(*engine, dat)
+              : open_adblock::open_adblock_deserialize(*engine, dat);
+  if (!loaded) {
     return {};
   }
   auto holder = MakeEngineHolder(std::move(engine));
@@ -162,9 +168,7 @@ base::CallbackListSubscription Lists::Subscribe(
   if (loaded_) {
     Install(matcher, engine_);
   } else {
-    AdBlockMatcherTaskRunner()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&Matcher::SetFirstLoadPending, matcher, true, false));
+    matcher->SetFirstLoadPending(true, false);
   }
   return changed_.Add(base::BindRepeating(&Install, std::move(matcher)));
 }
@@ -187,7 +191,7 @@ Lists::Snapshot Lists::Load(base::FilePath path, bool local) {
   base::File::Info info;
   if (base::GetFileInfo(path, &info)) {
     if (base::ReadFileToStringWithMaxSize(path, &bytes, kCacheLimit)) {
-      auto cached = Read(bytes);
+      auto cached = Read(bytes, /*trusted=*/false);
       const ListVersions bundled{kBundledEasyList, kBundledPrivacy};
       if (cached.engine && (local || !cached.versions.IsOlderThan(bundled))) {
         cached.checked = info.last_modified;
@@ -201,7 +205,7 @@ Lists::Snapshot Lists::Load(base::FilePath path, bool local) {
   }
   bytes = ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
       IDR_OPEN_ADBLOCK);
-  auto bundled = Read(bytes);
+  auto bundled = Read(bytes, /*trusted=*/true);
   if (!bundled.engine) {
     LOG(ERROR) << "AdBlock: invalid bundled engine";
     return bundled;
@@ -324,7 +328,7 @@ Lists::Snapshot Lists::Build(base::FilePath path,
     bytes.insert(0, base::HexEncodeLower(crypto::hash::Sha256(bytes)));
   }
   // Publish only the very engine that a restart would read.
-  auto built = Read(bytes);
+  auto built = Read(bytes, /*trusted=*/false);
   if (!built.engine ||
       !base::ImportantFileWriter::WriteFileAtomically(path, bytes)) {
     return {};
