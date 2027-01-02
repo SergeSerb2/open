@@ -117,6 +117,43 @@ local addresses get. During `warm` priming, Chromium browsers close the priming 
 `Browser.close` so session-restoring browsers (Open, Brave, Vivaldi) do not
 reopen the dead priming URL alongside the warm-start fixture.
 
+## Comparison charts
+
+`charts.py` renders Lift-styled SVG and 2x PNG (`1600×1000`, or `1600×1064` with
+the draft banner) comparison cards from a benchmark run directory. It reads
+every color directly from `Desktop/webui/sidebar/tokens.css`, embeds Open's own
+small Twist mark in the header, uses plain browser names only, and reuses
+`summary.py`'s matched-round `VALID` filtering, control checks, and median/IQR
+math.
+
+```sh
+# Publishable run (refuses unless control passed, n >= 5 matched valid rounds,
+# and status/plan/samples are all marked PUBLISHABLE):
+python3 Desktop/tests/bench/charts.py runs/<publishable-run> out/charts
+
+# Preliminary or partial run (stamps "DRAFT — NOT FOR PUBLICATION" on every card
+# and skips cards/panels whose metrics have not completed yet):
+python3 Desktop/tests/bench/charts.py runs/night-20270101 out/charts-draft --draft
+
+# Render a subset of cards:
+python3 Desktop/tests/bench/charts.py runs/<run> out/charts --cards startup,memory
+```
+
+Generated cards:
+
+- `startup` (`startup.svg`, `startup.png`): Cold and warm `visible_paint_ms` (lower is better).
+- `memory` (`memory.svg`, `memory.png`): Physical memory footprint at 1, 10, and 30 tabs (lower is better).
+- `efficiency` (`efficiency.svg`, `efficiency.png`): Navigation latency, 60 s idle CPU (11 tabs), hidden-sidebar viewport area (`hidden`, higher is better), and allocated disk size.
+- `benchmarks` (`benchmarks.svg`, `benchmarks.png`): Speedometer 3.1, JetStream 3.0, and MotionMark 1.3.1 (higher is better).
+
+Every bar chart uses a zero-based axis, sorts browsers honestly (showing ties
+and losses as measured), draws median bars with min–max whiskers and matched
+sample counts `n`, and prints machine, macOS version, Open build ID, and
+measurement date in the footer. PNG rasterization uses local `librsvg-2` +
+`libcairo` (via `ctypes`), `rsvg-convert`, or `resvg`, with no extra Python or
+npm packages. Pass `--tokens` and `--mark` if running a copied `charts.py`
+outside the repository tree.
+
 ## What a sample means
 
 | Metric | Measurement |
