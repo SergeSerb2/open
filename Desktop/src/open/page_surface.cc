@@ -1,8 +1,14 @@
 #include "open/page_surface.h"
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/string_util.h"
+#include "cc/paint/paint_flags.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -15,6 +21,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "open/chrome_views.h"
 #include "open/little_window.h"
 #include "open/share.h"
 #include "open/sidebar_import.h"
@@ -23,12 +30,41 @@
 #include "open/urlbar.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkRRect.h"
 #include "ui/base/base_window.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/compositor/layer.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/animation/tween.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
+#include "ui/gfx/geometry/rrect_f.h"
+#include "ui/views/view_class_properties.h"
+#include "ui/views/widget/widget.h"
 #include "url/origin.h"
 
 namespace open_desktop {
 namespace {
+
+constexpr int kLoadingBarHeight = 3;
+constexpr float kLoadingShortWidth = 70.f;  // 5rem at 14px
+constexpr float kLoadingLongWidth = 140.f;  // 10rem at 14px
+constexpr base::TimeDelta kLoadingTransition = base::Milliseconds(300);
+constexpr base::TimeDelta kLongLoadDelay = base::Seconds(3);
+constexpr base::TimeDelta kPulseHalfCycle = base::Milliseconds(800);
+constexpr base::TimeDelta kSlideCycle = base::Milliseconds(1200);
+constexpr float kPulseMinAlpha = 0.35f;
+constexpr float kLongLoadTrackAlpha = 0.15f;
+constexpr float kSlideThumbRatio = 0.4f;
+
+bool ReducedMotion() {
+  return gfx::Animation::PrefersReducedMotion() ||
+         !gfx::Animation::ShouldRenderRichAnimation();
+}
+
 void AddRows(mojom::PageSurfaceModel& model,
              const base::ListValue& items,
              int depth) {
@@ -48,35 +84,274 @@ void AddRows(mojom::PageSurfaceModel& model,
   }
 }
 }  // namespace
+
+LoadingBar::LoadingBar(BrowserView* owner) : owner_(owner) {
+  SetProperty(views::kViewIgnoredByLayoutKey, true);
+  SetCanProcessEventsWithinSubtree(false);
+  SetFocusBehavior(FocusBehavior::NEVER);
+  SetPaintToLayer();
+  layer()->SetFillsBoundsOpaquely(false);
+  if (auto* browser = owner_ ? owner_->browser() : nullptr) {
+    if (auto* spaces = WindowSpaces::MaybeFrom(browser)) {
+      spaces_sub_ = spaces->Observe(base::BindRepeating(
+          &views::View::SchedulePaint, base::Unretained(this)));
+    }
+    frame_color_sub_ = ObserveFrameColor(
+        browser, base::BindRepeating(&views::View::SchedulePaint,
+                                     base::Unretained(this)));
+  }
+}
+
+LoadingBar::~LoadingBar() {
+  state_timer_.Stop();
+  frame_.Reset();
+}
+
+void LoadingBar::SetLoading(bool loading, base::TimeTicks start) {
+  if (loading == loading_)
+    return;
+  loading_ = loading;
+  long_load_ = false;
+  state_timer_.Stop();
+  const base::TimeTicks now = base::TimeTicks::Now();
+  frame_time_ = now;
+
+  if (loading) {
+    SetVisible(true);
+    pulse_start_ = now;
+    StartTransition(kLoadingShortWidth, 1.f, now);
+    const base::TimeDelta elapsed =
+        start.is_null() ? base::TimeDelta() : (now - start);
+    const base::TimeDelta remaining =
+        std::max(base::TimeDelta(), kLongLoadDelay - elapsed);
+    if (remaining.is_zero()) {
+      EnterLongLoad();
+    } else {
+      state_timer_.Start(FROM_HERE, remaining, this,
+                         &LoadingBar::EnterLongLoad);
+    }
+    SyncAnimation();
+    SchedulePaint();
+    return;
+  }
+
+  if (ReducedMotion()) {
+    Remove();
+    return;
+  }
+  StartTransition(0.f, 0.f, now);
+  // Guarantee cleanup even when the window is occluded or headless and does
+  // not drive compositor frames.
+  state_timer_.Start(FROM_HERE, kLoadingTransition, this, &LoadingBar::Remove);
+  SyncAnimation();
+  SchedulePaint();
+}
+
+void LoadingBar::Position() {
+  if (!owner_)
+    return;
+  auto* contents = owner_->GetActiveContentsWebView();
+  if (!contents || !contents->GetVisible()) {
+    SetBounds(0, 0, 0, 0);
+    return;
+  }
+  const gfx::Rect bounds = views::View::ConvertRectToTarget(
+      contents, owner_.get(), contents->GetLocalBounds());
+  const int bar_width =
+      std::min(bounds.width(), static_cast<int>(kLoadingLongWidth));
+  if (bar_width <= 0 || bounds.height() <= 0) {
+    SetBounds(0, 0, 0, 0);
+    return;
+  }
+  SetBounds(bounds.x() + (bounds.width() - bar_width) / 2, bounds.y(),
+            bar_width, kLoadingBarHeight);
+}
+
+void LoadingBar::OnPaint(gfx::Canvas* canvas) {
+  if (!owner_ || !owner_->browser() || !GetWidget())
+    return;
+  const float available = static_cast<float>(width());
+  const float pill_w = std::min(width_, available);
+  const float bar_opacity = std::clamp(opacity_, 0.f, 1.f);
+  if (pill_w <= 0.5f || bar_opacity <= 0.001f || height() <= 0)
+    return;
+
+  const float bar_h = static_cast<float>(std::min(height(), kLoadingBarHeight));
+  const float radius = bar_h * 0.5f;
+  const float pill_x = (available - pill_w) * 0.5f;
+  const gfx::RectF pill(pill_x, 0.f, pill_w, bar_h);
+  const SkColor accent =
+      SpaceAccentColor(owner_->browser(), IsDarkTheme(this));
+
+  cc::PaintFlags flags;
+  flags.setAntiAlias(true);
+  flags.setStyle(cc::PaintFlags::kFill_Style);
+
+  if (loading_ && long_load_) {
+    canvas->Save();
+    canvas->sk_canvas()->clipRRect(
+        static_cast<SkRRect>(gfx::RRectF(pill, radius)), SkClipOp::kIntersect,
+        /*do_anti_alias=*/true);
+    flags.setColor(SkColorSetA(
+        accent,
+        base::ClampRound<U8CPU>(kLongLoadTrackAlpha * bar_opacity * 255.f)));
+    canvas->DrawRoundRect(pill, radius, flags);
+
+    const float thumb_w = pill_w * kSlideThumbRatio;
+    float thumb_x = pill_x;
+    if (!ReducedMotion()) {
+      const double elapsed_ms =
+          std::max(0.0, (frame_time_ - slide_start_).InMillisecondsF());
+      const double cycle_ms = kSlideCycle.InMillisecondsF();
+      const double phase = std::fmod(elapsed_ms, cycle_ms) / cycle_ms;
+      const double eased =
+          gfx::Tween::CalculateValue(gfx::Tween::EASE_IN_OUT, phase);
+      thumb_x =
+          pill_x + std::lerp(-thumb_w, pill_w, static_cast<float>(eased));
+    }
+    flags.setColor(
+        SkColorSetA(accent, base::ClampRound<U8CPU>(bar_opacity * 255.f)));
+    canvas->DrawRoundRect(gfx::RectF(thumb_x, 0.f, thumb_w, bar_h), radius,
+                          flags);
+    canvas->Restore();
+    return;
+  }
+
+  float fill_alpha = bar_opacity;
+  if (loading_ && !ReducedMotion()) {
+    const double elapsed_ms =
+        std::max(0.0, (frame_time_ - pulse_start_).InMillisecondsF());
+    const double half_ms = kPulseHalfCycle.InMillisecondsF();
+    const double phase = std::fmod(elapsed_ms, 2.0 * half_ms) / half_ms;
+    const double wave = phase <= 1.0 ? phase : 2.0 - phase;
+    const double eased =
+        gfx::Tween::CalculateValue(gfx::Tween::EASE_IN_OUT, wave);
+    fill_alpha *= std::lerp(kPulseMinAlpha, 1.f, static_cast<float>(eased));
+  }
+  flags.setColor(
+      SkColorSetA(accent, base::ClampRound<U8CPU>(fill_alpha * 255.f)));
+  canvas->DrawRoundRect(pill, radius, flags);
+}
+
+void LoadingBar::OnThemeChanged() {
+  views::View::OnThemeChanged();
+  SchedulePaint();
+}
+
+void LoadingBar::AddedToWidget() {
+  SyncAnimation();
+}
+
+void LoadingBar::RemovedFromWidget() {
+  frame_.Reset();
+  state_timer_.Stop();
+}
+
+void LoadingBar::OnAnimationStep(base::TimeTicks timestamp) {
+  if (ReducedMotion()) {
+    frame_.Reset();
+    if (!loading_) {
+      SetVisible(false);
+      state_timer_.Start(FROM_HERE, base::TimeDelta(), this,
+                         &LoadingBar::Remove);
+    } else {
+      width_ = long_load_ ? kLoadingLongWidth : kLoadingShortWidth;
+      opacity_ = 1.f;
+      transitioning_ = false;
+      SchedulePaint();
+    }
+    return;
+  }
+
+  frame_time_ = std::max(frame_time_, timestamp);
+  if (transitioning_) {
+    const double raw = std::clamp(
+        (frame_time_ - transition_start_) / kLoadingTransition, 0.0, 1.0);
+    const double eased =
+        gfx::Tween::CalculateValue(gfx::Tween::EASE_IN_OUT, raw);
+    width_ =
+        std::lerp(width_from_, width_target_, static_cast<float>(eased));
+    opacity_ =
+        std::lerp(opacity_from_, opacity_target_, static_cast<float>(eased));
+    if (raw >= 1.0) {
+      width_ = width_target_;
+      opacity_ = opacity_target_;
+      transitioning_ = false;
+    }
+  }
+
+  if (!loading_ && !transitioning_) {
+    frame_.Reset();
+    SetVisible(false);
+    // Defer view removal out of Compositor::BeginMainFrame.
+    state_timer_.Start(FROM_HERE, base::TimeDelta(), this, &LoadingBar::Remove);
+    return;
+  }
+
+  SchedulePaint();
+}
+
+void LoadingBar::OnCompositingShuttingDown(ui::Compositor*) {
+  frame_.Reset();
+}
+
+void LoadingBar::StartTransition(float target_width,
+                                 float target_opacity,
+                                 base::TimeTicks now) {
+  if (ReducedMotion()) {
+    width_ = width_from_ = width_target_ = target_width;
+    opacity_ = opacity_from_ = opacity_target_ = target_opacity;
+    transitioning_ = false;
+    return;
+  }
+  width_from_ = width_;
+  width_target_ = target_width;
+  opacity_from_ = opacity_;
+  opacity_target_ = target_opacity;
+  transition_start_ = now;
+  transitioning_ = true;
+}
+
+void LoadingBar::EnterLongLoad() {
+  if (!loading_ || long_load_)
+    return;
+  long_load_ = true;
+  const base::TimeTicks now = base::TimeTicks::Now();
+  frame_time_ = now;
+  slide_start_ = now;
+  StartTransition(kLoadingLongWidth, 1.f, now);
+  SyncAnimation();
+  SchedulePaint();
+}
+
+void LoadingBar::SyncAnimation() {
+  const bool want = !ReducedMotion() && (loading_ || transitioning_);
+  if (!want) {
+    frame_.Reset();
+    return;
+  }
+  auto* widget = GetWidget();
+  auto* compositor = widget ? widget->GetCompositor() : nullptr;
+  if (compositor && !frame_.IsObservingSource(compositor)) {
+    frame_.Reset();
+    frame_.Observe(compositor);
+  }
+}
+
+void LoadingBar::Remove() {
+  state_timer_.Stop();
+  frame_.Reset();
+  spaces_sub_ = {};
+  frame_color_sub_ = {};
+  if (parent())
+    parent()->RemoveChildViewT(this);
+}
+
+BEGIN_METADATA(LoadingBar)
+END_METADATA
+
 PageSurface::PageSurface(BrowserView* owner) : PageBase(owner) {}
 PageSurface::~PageSurface() = default;
-void PageSurface::SetLoading(bool loading, base::TimeTicks start) {
-  if (loading == model_->loading)
-    return;
-  model_->loading = loading;
-  model_->long_load = false;
-  timer_.Stop();
-  if (loading) {
-    timer_.Start(FROM_HERE,
-                 std::max(base::TimeDelta(),
-                          base::Seconds(3) - (base::TimeTicks::Now() - start)),
-                 base::BindOnce(
-                     [](PageSurface* self) {
-                       self->model_->long_load = true;
-                       self->Update();
-                     },
-                     base::Unretained(this)));
-  } else if (!HasShare() && !model_->crash_hold) {
-    timer_.Start(FROM_HERE, base::Milliseconds(300),
-                 base::BindOnce(
-                     [](PageSurface* self) {
-                       if (!self->HasShare() && !self->model_->crash_hold)
-                         self->Remove();
-                     },
-                     base::Unretained(this)));
-  }
-  Update();
-}
 void PageSurface::Position() {
   auto* view = owner()->GetActiveContentsWebView();
   if (!view)

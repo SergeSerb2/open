@@ -2852,11 +2852,12 @@ void Dispatch(std::string_view cmd, const Dict& args, Reply reply) {
   if (cmd == "perf.idle_state")
     return SampleFrameActivity(window, std::move(reply));
   if (cmd == "ui.loading_indicator") {
-    auto* page = GetPageSurface(BrowserView::GetBrowserViewForBrowser(window));
+    const auto indicator =
+        GetLoadingIndicatorState(BrowserView::GetBrowserViewForBrowser(window));
     return std::move(reply).Run(
         Success(Value(Dict()
-                          .Set("visible", page && page->LoadingVisible())
-                          .Set("long_load", page && page->model().long_load))));
+                          .Set("visible", indicator.visible)
+                          .Set("long_load", indicator.long_load))));
   }
   if (cmd == "ui.show_toast") {
     const auto& kind = *args.FindString("kind");

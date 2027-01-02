@@ -117,7 +117,7 @@ const site = {
     text_case_override: '', size_override: 1, dot_angle_deg: 145, dot_distance: .5, secondary_dot_angle_deg_delta: 0, contrast: .5, brightness: .5,
     saturation: .5, enable_color_boost: true, smart_invert: false, auto_theme: false})};
 const toast = (id, segments, extra = {}) => ({id, segments, timeoutMs: 60000, revision: 1, phase: 0, canUndo: false, ...extra});
-const page = extra => ['update', {loading: false, longLoad: false, top: 60, left: 200, width: 640, height: 420, shareType: '', title: '', author: '', rows: [], failed: false, ...extra}];
+const page = extra => ['update', {top: 60, left: 200, width: 640, height: 420, shareType: '', title: '', author: '', rows: [], failed: false, ...extra}];
 const panels = {path: 'panels.html', floats: true};
 
 export const surfaces = [
