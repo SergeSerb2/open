@@ -1,9 +1,72 @@
+--- a/chrome/browser/ui/views/omnibox/omnibox_view_views.h
++++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.h
+@@ -568,6 +568,9 @@
+ 
+   PrefChangeRegistrar pref_change_registrar_;
+ 
++  struct OpenCollapsedUrlCache;
++  std::unique_ptr<OpenCollapsedUrlCache> open_collapsed_url_cache_;
++
+   base::WeakPtrFactory<OmniboxViewViews> weak_factory_{this};
+ };
+ 
 --- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
-@@ -782,16 +782,9 @@
-             open_desktop::QuietInkColor(
-                 open_desktop::IsDarkTheme(GetNativeTheme())));
-         text->SetElideBehavior(gfx::FADE_TAIL);
+@@ -134,6 +134,7 @@
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/image/image.h"
++#include "ui/gfx/render_text.h"
+ #include "ui/gfx/selection_model.h"
+ #include "ui/gfx/text_utils.h"
+ #include "ui/menus/simple_menu_model.h"
+@@ -180,6 +181,23 @@
+ 
+ // OmniboxViewViews -----------------------------------------------------------
+ 
++struct OmniboxViewViews::OpenCollapsedUrlCache {
++  OpenCollapsedUrlCache();
++  ~OpenCollapsedUrlCache();
++
++  GURL url;
++  gfx::Rect display_rect;
++  SkColor color = SK_ColorTRANSPARENT;
++  int font_size = 0;
++  int font_style = 0;
++  gfx::Font::Weight font_weight = gfx::Font::Weight::INVALID;
++  std::string font_name;
++  std::unique_ptr<gfx::RenderText> render_text;
++};
++
++OmniboxViewViews::OpenCollapsedUrlCache::OpenCollapsedUrlCache() = default;
++OmniboxViewViews::OpenCollapsedUrlCache::~OpenCollapsedUrlCache() = default;
++
+ OmniboxViewViews::OmniboxViewViews(bool popup_window_mode,
+                                    OmniboxController* controller,
+                                    LocationBarView* location_bar_view,
+@@ -763,36 +781,59 @@
+           (floating || (idle && contents->GetVisibleURL().SchemeIsHTTPOrHTTPS()))) {
+         const auto& url = contents->GetVisibleURL();
+         const auto bounds = GetContentsBounds();
+-        auto text = gfx::RenderText::CreateRenderText();
+-        text->SetCursorEnabled(false);
+-        text->SetFontList(GetFontList());
+-        text->set_subpixel_rendering_suppressed(true);
+-        text->SetDisplayRect(bounds + gfx::Vector2d(0, -1));
+-        text->SetDirectionalityMode(gfx::DIRECTIONALITY_AS_URL);
+-        const bool secure = url.SchemeIs(url::kHttpsScheme);
+-        text->SetText(url_formatter::FormatUrl(
+-            secure ? url.DeprecatedGetOriginAsURL() : url,
+-            url_formatter::kFormatUrlOmitUsernamePassword |
+-                url_formatter::kFormatUrlOmitTrailingSlashOnBareHostname |
+-                (secure ? url_formatter::kFormatUrlOmitHTTPS |
+-                              url_formatter::kFormatUrlOmitTrivialSubdomains
+-                        : url_formatter::kFormatUrlOmitNothing),
+-            base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
+-        text->SetColor(
+-            open_desktop::QuietInkColor(
+-                open_desktop::IsDarkTheme(GetNativeTheme())));
+-        text->SetElideBehavior(gfx::FADE_TAIL);
 -        const int overflow = text->GetContentWidth() - bounds.width();
 -        // The normal field has a gutter on each side. Keep this much
 -        // text beyond the right edge when scrolling the origin into view.
@@ -14,9 +77,60 @@
 -        } else {
 -          text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
 -        }
-+        // Keep the scheme and host visible. With left alignment FADE_TAIL
-+        // applies a gradient only to the trailing edge, also during Peek.
-+        text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-         text->Draw(canvas);
+-        text->Draw(canvas);
++        const bool created = !open_collapsed_url_cache_;
++        if (created) {
++          open_collapsed_url_cache_ = std::make_unique<OpenCollapsedUrlCache>();
++          auto text = gfx::RenderText::CreateRenderText();
++          text->SetCursorEnabled(false);
++          text->set_subpixel_rendering_suppressed(true);
++          text->SetDirectionalityMode(gfx::DIRECTIONALITY_AS_URL);
++          text->SetElideBehavior(gfx::FADE_TAIL);
++          // Keep the scheme and host visible. With left alignment FADE_TAIL
++          // applies a gradient only to the trailing edge, also during Peek.
++          text->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++          open_collapsed_url_cache_->render_text = std::move(text);
++        }
++        auto& cache = *open_collapsed_url_cache_;
++        const auto& font_list = GetFontList();
++        const int font_size = font_list.GetFontSize();
++        const int font_style = font_list.GetFontStyle();
++        const gfx::Font::Weight font_weight = font_list.GetFontWeight();
++        const std::string& font_name = font_list.GetPrimaryFont().GetFontName();
++        if (created || cache.font_size != font_size ||
++            cache.font_style != font_style ||
++            cache.font_weight != font_weight || cache.font_name != font_name) {
++          cache.font_size = font_size;
++          cache.font_style = font_style;
++          cache.font_weight = font_weight;
++          cache.font_name = font_name;
++          cache.render_text->SetFontList(font_list);
++        }
++        const gfx::Rect display_rect = bounds + gfx::Vector2d(0, -1);
++        if (created || cache.display_rect != display_rect) {
++          cache.display_rect = display_rect;
++          cache.render_text->SetDisplayRect(display_rect);
++        }
++        const bool url_changed = created || cache.url != url;
++        if (url_changed) {
++          cache.url = url;
++          const bool secure = url.SchemeIs(url::kHttpsScheme);
++          cache.render_text->SetText(url_formatter::FormatUrl(
++              secure ? url.DeprecatedGetOriginAsURL() : url,
++              url_formatter::kFormatUrlOmitUsernamePassword |
++                  url_formatter::kFormatUrlOmitTrailingSlashOnBareHostname |
++                  (secure ? url_formatter::kFormatUrlOmitHTTPS |
++                                url_formatter::kFormatUrlOmitTrivialSubdomains
++                          : url_formatter::kFormatUrlOmitNothing),
++              base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
++        }
++        const SkColor color = open_desktop::QuietInkColor(
++            open_desktop::IsDarkTheme(GetNativeTheme()));
++        if (url_changed || cache.color != color) {
++          cache.color = color;
++          cache.render_text->SetColor(color);
++        }
++        cache.render_text->Draw(canvas);
        } else if (!floating) {
          Textfield::OnPaint(canvas);
+       }

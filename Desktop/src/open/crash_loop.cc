@@ -5,7 +5,6 @@
 
 #include "base/command_line.h"
 #include "base/files/file_util.h"
-#include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
@@ -61,8 +60,10 @@ void CrashLoop::Attach(base::SupportsUserData* profile,
   }
   const base::FilePath path = directory.AppendASCII(kFileName);
   const int quick_crashes = ReadQuickCrashes(path);
-  base::ImportantFileWriter::WriteFileAtomically(
-      path, base::NumberToString(quick_crashes + 1));
+  // Avoid ImportantFileWriter's fsync/F_FULLFSYNC disk barrier on the UI
+  // thread; a plain write lands in the OS page cache immediately and survives
+  // process crashes (SIGKILL/abort) before any page can load.
+  base::WriteFile(path, base::NumberToString(quick_crashes + 1));
   profile->SetUserData(kKey,
                        base::WrapUnique(new CrashLoop(path, quick_crashes)));
 }

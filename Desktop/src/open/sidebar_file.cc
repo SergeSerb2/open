@@ -198,7 +198,8 @@ enum class Copy { kAbsent, kUnreadable, kUnknown, kDamaged, kGood };
 
 Copy ReadCopy(const base::FilePath& path,
               std::string& text,
-              std::optional<base::DictValue>& result) {
+              std::optional<base::DictValue>& result,
+              bool validate_schema = true) {
   base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_READ);
   if (!file.IsValid()) {
     return file.error_details() == base::File::FILE_ERROR_NOT_FOUND
@@ -212,6 +213,8 @@ Copy ReadCopy(const base::FilePath& path,
     return Copy::kDamaged;
   if (document->contains("version") && !KnownVersion(*document))
     return Copy::kUnknown;
+  if (!validate_schema)
+    return Copy::kGood;
   if (!Valid(*document))
     return Copy::kDamaged;
   result = std::move(document);
@@ -271,9 +274,11 @@ class SidebarFile::Disk {
     std::string text, backup;
     std::optional<base::DictValue> document;
     const Copy first = ReadCopy(path_, text, document);
-    // Look at both files before one of them moves.
+    // Look at both files before one of them moves; when primary is good we
+    // only need to know whether the backup is unreadable or an unknown version.
     std::optional<base::DictValue> previous;
-    const Copy second = ReadCopy(LastGood(path_), backup, previous);
+    const Copy second = ReadCopy(LastGood(path_), backup, previous,
+                                 /*validate_schema=*/first != Copy::kGood);
     for (Copy copy : {first, second}) {
       if (copy == Copy::kUnknown)
         return {Found::kUnknownVersion};

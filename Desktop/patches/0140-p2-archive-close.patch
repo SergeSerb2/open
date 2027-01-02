@@ -108,12 +108,22 @@
  #include "open/automation/server.h"
  #include "open/protected_media.h"
  #endif
-@@ -1659,6 +1660,8 @@
+@@ -1659,6 +1660,18 @@
    for (auto& chrome_extra_part : chrome_extra_parts_) {
      chrome_extra_part->PostProfileInit(profile, is_initial_profile);
    }
-+  // It follows what is deleted from history, also without a window.
-+  open_desktop::Archive::For(profile);
++  // It follows what is deleted from history, also without a window. Defer
++  // HistoryService attach past first paint to keep SQLite init off startup.
++  AfterStartupTaskUtils::PostTask(
++      FROM_HERE, base::SingleThreadTaskRunner::GetCurrentDefault(),
++      base::BindOnce(
++          [](base::WeakPtr<Profile> weak_profile) {
++            if (auto* p = weak_profile.get()) {
++              if (auto* archive = open_desktop::Archive::For(p))
++                archive->AttachHistory();
++            }
++          },
++          profile->GetWeakPtr()));
  
  #if BUILDFLAG(IS_WIN)
    // Verify that the profile is not on a network share and if so prepare to show

@@ -186,8 +186,7 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(TranslateController);
 
 TranslateController::TranslateController(content::WebContents* contents)
     : content::WebContentsUserData<TranslateController>(*contents),
-      content::WebContentsObserver(contents),
-      page_side_(std::make_unique<PageSide>(contents, this)) {
+      content::WebContentsObserver(contents) {
   ObserveTranslateDriver();
 }
 
@@ -690,6 +689,13 @@ void TranslateController::ObserveTranslateDriver() {
   }
 }
 
+PageSide* TranslateController::EnsurePageSide() {
+  if (!page_side_ && web_contents()) {
+    page_side_ = std::make_unique<PageSide>(web_contents(), this);
+  }
+  return page_side_.get();
+}
+
 void TranslateController::ResetForNavigation() {
   CancelActiveWork();
   if (page_side_) {
@@ -754,9 +760,11 @@ void TranslateController::RestoreFromBackForwardCache() {
   } else {
     state_ = doc_state->state;
   }
-  if (page_side_) {
-    page_side_->RestoreForDocument(rfh, doc_state->session_id,
-                                   doc_state->script_installed);
+  if (doc_state->script_installed && doc_state->session_id != 0) {
+    if (auto* page_side = EnsurePageSide()) {
+      page_side->RestoreForDocument(rfh, doc_state->session_id,
+                                    doc_state->script_installed);
+    }
   }
   if (bar_open_) {
     bar_open_ = false;
@@ -1000,9 +1008,9 @@ void TranslateController::BeginTranslating(bool resume) {
   in_flight_requests_.clear();
   error_code_ = mojom::TranslateErrorCode::kNone;
   error_message_.clear();
-  if (page_side_) {
-    page_side_->Start(session_id_, source_lang_, target_lang_,
-                      /*html_mode=*/true, /*resume=*/keep_translated);
+  if (auto* page_side = EnsurePageSide()) {
+    page_side->Start(session_id_, source_lang_, target_lang_,
+                     /*html_mode=*/true, /*resume=*/keep_translated);
   }
   NotifyBar();
 }

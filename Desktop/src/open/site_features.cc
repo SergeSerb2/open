@@ -438,8 +438,21 @@ void MaybeAddSpaceRoutingThrottle(
   if (!handle.IsInPrimaryMainFrame() || handle.IsSameDocument()) {
     return;
   }
-  registry.AddThrottle(std::make_unique<MissingContainerThrottle>(registry));
-  registry.AddThrottle(std::make_unique<SpaceRoutingThrottle>(registry));
+  auto* contents = handle.GetWebContents();
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  if (tab && OpenTabData::From(tab).MissingContainer(tab)) {
+    registry.AddThrottle(std::make_unique<MissingContainerThrottle>(registry));
+  }
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  const bool is_lock_tab = tab && OpenTabData::From(tab).lock_tab();
+  const bool may_route =
+      profile && !profile->IsOffTheRecord() &&
+      space_routing::HasRules(profile) &&
+      (!tab ||
+       (!tab->IsPinned() && OpenTabData::From(tab).parent() == nullptr));
+  if (is_lock_tab || may_route) {
+    registry.AddThrottle(std::make_unique<SpaceRoutingThrottle>(registry));
+  }
 }
 
 }  // namespace open_desktop

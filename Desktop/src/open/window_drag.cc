@@ -6,6 +6,7 @@
 #include "open/window_drag.h"
 #include <algorithm>
 #include "base/command_line.h"
+#include "base/functional/bind.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
@@ -16,6 +17,7 @@
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/gfx/geometry/point_conversions.h"
@@ -35,9 +37,24 @@ void Send(content::RenderWidgetHost* host,
 }
 }  // namespace
 
-WindowDrag::WindowDrag(BrowserView* owner) : owner_(owner) {}
+WindowDrag::WindowDrag(BrowserView* owner) : owner_(owner) {
+  if (auto* prefs = owner_->browser()->GetProfile()->GetPrefs()) {
+    pref_registrar_.Init(prefs);
+    pref_registrar_.Add("open.window_drag.enabled",
+                        base::BindRepeating(&WindowDrag::OnEnabledChanged,
+                                            base::Unretained(this)));
+  }
+}
 WindowDrag::~WindowDrag() {
   Attach(nullptr);
+}
+void WindowDrag::OnEnabledChanged() {
+  if (owner_->browser()->GetProfile()->GetPrefs()->GetBoolean(
+          "open.window_drag.enabled")) {
+    Attach(owner_->GetActiveWebContents());
+  } else {
+    Reset();
+  }
 }
 void WindowDrag::Attach(content::WebContents* web) {
   Reset();
@@ -49,7 +66,9 @@ void WindowDrag::Attach(content::WebContents* web) {
     host_.Observe(host);
     host->AddInputEventObserver(this);
     const auto& url = web->GetLastCommittedURL();
-    if (web->GetPrimaryMainFrame()->IsRenderFrameLive() &&
+    if (owner_->browser()->GetProfile()->GetPrefs()->GetBoolean(
+            "open.window_drag.enabled") &&
+        web->GetPrimaryMainFrame()->IsRenderFrameLive() &&
         (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsFile())) {
       web->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
           uR"JS((() => {
@@ -94,7 +113,7 @@ void WindowDrag::Reset() {
   if (simulation_)
     std::move(simulation_).Run(false);
 }
-void WindowDrag::OnInputEvent(const content::RenderWidgetHost& host,
+void WindowDrag::OnInputEvent(const content::RenderWidgetHost&,
                               const Input& event,
                               InputEventSource) {
   if (event.GetType() == Input::Type::kMouseUp) {
@@ -122,9 +141,8 @@ void WindowDrag::OnInputEvent(const content::RenderWidgetHost& host,
   Reset();
   const auto& mouse = static_cast<const Mouse&>(event);
   auto* web = owner_->GetActiveWebContents();
-  if (!web ||
-      !owner_->browser()->GetProfile()->GetPrefs()->GetBoolean(
-          "open.window_drag.enabled") ||
+  auto* prefs = owner_->browser()->GetProfile()->GetPrefs();
+  if (!web || !prefs->GetBoolean("open.window_drag.enabled") ||
       owner_->IsFullscreen() || mouse.button != Mouse::Button::kLeft ||
       mouse.ClickCount() != 1 ||
       (mouse.GetModifiers() &
@@ -134,8 +152,24 @@ void WindowDrag::OnInputEvent(const content::RenderWidgetHost& host,
   const auto& url = web->GetLastCommittedURL();
   if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile())
     return;
+  const int percent = std::clamp(
+      prefs->GetInteger("open.window_drag.height_percentage"), 0, 100);
+  if (percent <= 0)
+    return;
+  const gfx::PointF press_point = mouse.PositionInWidget();
+  // Pre-filter clicks outside the top drag band in C++ before sending a
+  // hit-test IPC to the renderer. Both PositionInWidget and
+  // GetVisibleViewportSize are in DIPs, so page zoom cancels in the ratio;
+  // leave a 2 DIP margin for rounding and let JS do the exact boundary check.
+  if (auto* view =
+          host_.IsObserving() ? host_.GetSource()->GetView() : nullptr) {
+    const int height = view->GetVisibleViewportSize().height();
+    if (height > 0 &&
+        press_point.y() > static_cast<float>(height * percent) / 100.f + 2.f)
+      return;
+  }
   origin_ = mouse.PositionInScreen();
-  press_point_ = mouse.PositionInWidget();
+  press_point_ = press_point;
   press_ = event.TimeStamp();
   tracking_ = true;
 }

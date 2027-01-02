@@ -231,8 +231,8 @@ Archive::Archive(Profile* profile)
                 profile->GetPath().Append(kFile)) {
   profile_observation_.Observe(profile);
   base::PowerMonitor::GetInstance()->AddPowerSuspendObserver(this);
-  if (auto* history = HistoryServiceFactory::GetForProfile(
-          profile, ServiceAccessType::EXPLICIT_ACCESS)) {
+  if (auto* history =
+          HistoryServiceFactory::GetForProfileWithoutCreating(profile)) {
     history_.Observe(history);
   }
   prefs_.Init(profile->GetPrefs());
@@ -257,6 +257,15 @@ void Archive::Watch(BrowserWindowInterface* window) {
   strip->AddObserver(this);
   for (auto* tab : *strip)
     Opened(tab);
+}
+
+void Archive::AttachHistory() {
+  if (history_.IsObserving() || profile_->ShutdownStarted())
+    return;
+  if (auto* history = HistoryServiceFactory::GetForProfile(
+          profile_, ServiceAccessType::EXPLICIT_ACCESS)) {
+    history_.Observe(history);
+  }
 }
 
 void Archive::Opened(tabs::TabInterface* tab) {

@@ -7,16 +7,23 @@
 
 #include "open/space_routing.h"
 
+#include <memory>
 #include <utility>
 
 #include "base/containers/lru_cache.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_util.h"
+#include "base/supports_user_data.h"
 #include "base/uuid.h"
 #include "base/values.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "open/tab_data.h"
@@ -26,6 +33,88 @@ namespace open_desktop::space_routing {
 namespace {
 
 LittleWindowOpener g_little_window_opener = nullptr;
+constexpr char kRouteCacheKey[] = "open.space_routing.cache";
+
+RouteConfig ReadRulesFromPrefs(Profile* profile) {
+  RouteConfig config;
+  const auto& dict = profile->GetPrefs()->GetDict(kSpaceRoutingPref);
+  if (const auto* def = dict.FindString("default_external")) {
+    CHECK(!def->empty());
+    config.default_external = *def;
+  }
+  if (const auto* list = dict.FindList("rules")) {
+    for (const auto& entry : *list) {
+      const auto* item = entry.GetIfDict();
+      if (!item) {
+        continue;
+      }
+      const auto* id = item->FindString("id");
+      const auto* ref = item->FindString("reference");
+      const auto* open_in = item->FindString("open_in");
+      const auto* match_type = item->FindString("match_type");
+      const auto* container = item->FindString("container");
+      if (!id || !ref || !open_in || !match_type ||
+          !IsValidMatchType(*match_type)) {
+        continue;
+      }
+      config.rules.push_back(
+          {*id, *ref, *open_in, *match_type, container ? *container : ""});
+    }
+  }
+  return config;
+}
+
+class RouteConfigCache : public base::SupportsUserData::Data,
+                         public ProfileObserver {
+ public:
+  static const RouteConfig& Get(Profile* profile) {
+    auto* cache =
+        static_cast<RouteConfigCache*>(profile->GetUserData(kRouteCacheKey));
+    if (!cache) {
+      auto created = std::make_unique<RouteConfigCache>(profile);
+      cache = created.get();
+      profile->SetUserData(kRouteCacheKey, std::move(created));
+    }
+    return cache->config();
+  }
+
+  explicit RouteConfigCache(Profile* profile);
+  ~RouteConfigCache() override;
+
+  const RouteConfig& config() {
+    if (!loaded_) {
+      config_ = ReadRulesFromPrefs(profile_);
+      loaded_ = true;
+    }
+    return config_;
+  }
+
+ private:
+  void Invalidate() {
+    loaded_ = false;
+    config_ = {};
+  }
+
+  void OnProfileWillBeDestroyed(Profile* profile) override {
+    profile->RemoveUserData(kRouteCacheKey);
+  }
+
+  raw_ptr<Profile> profile_;
+  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
+  PrefChangeRegistrar pref_registrar_;
+  bool loaded_ = false;
+  RouteConfig config_;
+};
+
+RouteConfigCache::RouteConfigCache(Profile* profile) : profile_(profile) {
+  profile_observation_.Observe(profile);
+  pref_registrar_.Init(profile->GetPrefs());
+  pref_registrar_.Add(kSpaceRoutingPref,
+                      base::BindRepeating(&RouteConfigCache::Invalidate,
+                                          base::Unretained(this)));
+}
+
+RouteConfigCache::~RouteConfigCache() = default;
 
 std::string NormalizeUrl(std::string_view input) {
   std::string clean =
@@ -63,33 +152,15 @@ bool IsValidMatchType(std::string_view match_type) {
          match_type == "regex";
 }
 
+bool HasRules(Profile* profile) {
+  if (!profile || profile->IsOffTheRecord()) {
+    return false;
+  }
+  return !RouteConfigCache::Get(profile).rules.empty();
+}
+
 RouteConfig LoadRules(Profile* profile) {
-  RouteConfig config;
-  const auto& dict = profile->GetPrefs()->GetDict(kSpaceRoutingPref);
-  if (const auto* def = dict.FindString("default_external")) {
-    CHECK(!def->empty());
-    config.default_external = *def;
-  }
-  if (const auto* list = dict.FindList("rules")) {
-    for (const auto& entry : *list) {
-      const auto* item = entry.GetIfDict();
-      if (!item) {
-        continue;
-      }
-      const auto* id = item->FindString("id");
-      const auto* ref = item->FindString("reference");
-      const auto* open_in = item->FindString("open_in");
-      const auto* match_type = item->FindString("match_type");
-      const auto* container = item->FindString("container");
-      if (!id || !ref || !open_in || !match_type ||
-          !IsValidMatchType(*match_type)) {
-        continue;
-      }
-      config.rules.push_back(
-          {*id, *ref, *open_in, *match_type, container ? *container : ""});
-    }
-  }
-  return config;
+  return RouteConfigCache::Get(profile);
 }
 
 size_t SaveRules(Profile* profile,
@@ -174,7 +245,7 @@ struct RouteTarget {
 RouteTarget MatchTarget(Profile* profile,
                         std::string_view url,
                         bool from_external) {
-  const auto config = LoadRules(profile);
+  const RouteConfig& config = RouteConfigCache::Get(profile);
   for (const auto& rule : config.rules) {
     if (IsRouteMatching(url, rule))
       return {rule.open_in, rule.container};

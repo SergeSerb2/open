@@ -41,6 +41,8 @@ namespace {
 
 constexpr base::TimeDelta kLeaveDelay = base::Milliseconds(150);
 constexpr base::TimeDelta kPollInterval = base::Milliseconds(75);
+constexpr base::TimeDelta kMaxPollInterval = base::Seconds(1);
+constexpr int kFastStationaryPolls = 4;
 constexpr int kEdge = 6;
 constexpr size_t kMaxFrames = 600;
 
@@ -132,6 +134,8 @@ void SidebarReveal::SetCompact(bool compact) {
   leave_.Stop();
   for (auto hold : {Hold::kHover, Hold::kUserShow, Hold::kFlash})
     holds_.erase(hold);
+  if (!hovered_)
+    poll_.Stop();
   compact_ = compact;
   if (phase_ == Phase::kHidden) {
     // Off-screen, the card can turn into the docked strip unseen.
@@ -153,8 +157,11 @@ void SidebarReveal::SetHold(Hold hold, bool enabled) {
     holds_.insert(hold);
   else
     holds_.erase(hold);
-  if (hold == Hold::kHover && !enabled)
+  if (hold == Hold::kHover && !enabled) {
     leave_.Stop();
+    if (!hovered_)
+      poll_.Stop();
+  }
   const bool shown = phase_ != Phase::kHidden && phase_ != Phase::kHiding;
   if (revealed() != shown)
     Slide(!shown, shown ? Curve::kHide : Curve::kReveal);
@@ -334,27 +341,41 @@ void SidebarReveal::OnCompositingShuttingDown(ui::Compositor*) {
 void SidebarReveal::Pointer(gfx::Point point) {
   pointer_ = point;
   cursor_ = display::Screen::Get()->GetCursorScreenPoint();
+  stationary_polls_ = 0;
+  poll_interval_ = kPollInterval;
   Track();
 }
 
 void SidebarReveal::PointerLost() {
   poll_.Stop();
+  stationary_polls_ = 0;
+  poll_interval_ = kPollInterval;
   SetHovered(false);
   Leave();
 }
 
+void SidebarReveal::SchedulePoll(base::TimeDelta delay) {
+  poll_.Start(FROM_HERE, delay, this, &SidebarReveal::Poll);
+}
+
 void SidebarReveal::Poll() {
   if (!hovered_ && !Holds(Hold::kHover))
-    return poll_.Stop();
+    return;
   const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
   if (cursor_ == cursor) {
     // A cursor that rests in the window sends an event when it moves again,
-    // also when it leaves. Outside the window only this timer sees it.
+    // also when it leaves. Outside the window only this timer sees it, so
+    // back off while stationary to avoid 13 Hz idle wakeups.
     if (view_->GetBoundsInScreen().Contains(cursor))
-      poll_.Stop();
+      return;
+    if (++stationary_polls_ > kFastStationaryPolls)
+      poll_interval_ = std::min(poll_interval_ * 2, kMaxPollInterval);
+    SchedulePoll(poll_interval_);
     return;
   }
   cursor_ = cursor;
+  stationary_polls_ = 0;
+  poll_interval_ = kPollInterval;
   gfx::Point point = cursor;
   views::View::ConvertPointFromScreen(view_, &point);
   pointer_ = point;
@@ -385,8 +406,15 @@ void SidebarReveal::Track() {
     }
   }
   SetHovered(inside());
-  if (!poll_.IsRunning() && (hovered_ || Holds(Hold::kHover)))
-    poll_.Start(FROM_HERE, kPollInterval, this, &SidebarReveal::Poll);
+  if (hovered_ || Holds(Hold::kHover)) {
+    if (!poll_.IsRunning()) {
+      stationary_polls_ = 0;
+      poll_interval_ = kPollInterval;
+      SchedulePoll(poll_interval_);
+    }
+  } else {
+    poll_.Stop();
+  }
 }
 
 void SidebarReveal::Leave() {

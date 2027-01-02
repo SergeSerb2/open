@@ -68,6 +68,9 @@ class Archive : public base::SupportsUserData::Data,
   static bool TabClosing(content::WebContents* contents);
 
   void Watch(BrowserWindowInterface* window);
+  // Attaches to HistoryService to mirror history deletions. Deferred past
+  // startup first paint so Archive does not force History SQLite open early.
+  void AttachHistory();
   // These tabs are about to close because a person cleared the Space.
   void Clearing(const Panes& tabs);
   // The one rule for a tab that is in use: why it stays in the sidebar at any

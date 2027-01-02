@@ -1404,7 +1404,10 @@ class OpenTabData::Interaction
   }
 
   void DidFinishNavigation(content::NavigationHandle* navigation) override {
-    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted()) {
+    if (!navigation->IsInPrimaryMainFrame()) {
+      return;
+    }
+    if (navigation->HasCommitted()) {
       pending_restore_ = false;
       if (!navigation->IsErrorPage()) {
         MaybeOfferIntegration(web_contents(), navigation->GetURL());
