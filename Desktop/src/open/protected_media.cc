@@ -235,9 +235,14 @@ class Service : public component_updater::ComponentUpdateService::Observer {
                                  &folder));
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE,
-        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
          base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-        base::BindOnce(&base::DeletePathRecursively, folder),
+        base::BindOnce(
+            [](base::FilePath dir) {
+              return !base::PathExists(dir) ||
+                     base::DeletePathRecursively(dir);
+            },
+            folder),
         base::BindOnce(&Service::OnFilesDeleted, base::Unretained(this)));
 #else
     OnFilesDeleted(true);
@@ -248,10 +253,19 @@ class Service : public component_updater::ComponentUpdateService::Observer {
     LOG_IF(ERROR, !deleted) << "Cannot delete the Widevine folder";
 #if OPEN_PROTECTED_MEDIA
     // The updater keeps the version and install date of a removed component.
-    ScopedDictPrefUpdate update(g_browser_process->local_state(),
-                                update_client::kPersistedDataPreference);
-    if (auto* apps = update->FindDict("apps"))
-      apps->Remove(component_updater::kWidevineComponentId);
+    // Check read-only first so ScopedDictPrefUpdate does not dirty Local State
+    // on startups where Widevine was never installed.
+    PrefService* local_state = g_browser_process->local_state();
+    const base::DictValue* persisted_apps =
+        local_state->GetDict(update_client::kPersistedDataPreference)
+            .FindDict("apps");
+    if (persisted_apps &&
+        persisted_apps->contains(component_updater::kWidevineComponentId)) {
+      ScopedDictPrefUpdate update(local_state,
+                                  update_client::kPersistedDataPreference);
+      if (auto* apps = update->FindDict("apps"))
+        apps->Remove(component_updater::kWidevineComponentId);
+    }
 #endif
     registered_ = false;
     step_ = Step::kIdle;

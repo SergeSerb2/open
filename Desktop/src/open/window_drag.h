@@ -1,8 +1,10 @@
 #ifndef OPEN_WINDOW_DRAG_H_
 #define OPEN_WINDOW_DRAG_H_
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/values.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents.h"
@@ -29,11 +31,13 @@ class WindowDrag : public content::RenderWidgetHost::InputEventObserver,
                        blink::mojom::InputEventResultState,
                        const blink::WebInputEvent&) override;
   void RenderWidgetHostDestroyed(content::RenderWidgetHost*) override;
+  void OnEnabledChanged();
   void Reset();
   void HitTested(base::Value result);
   void TryMove();
   void Finish(bool started);
   raw_ptr<BrowserView> owner_;
+  PrefChangeRegistrar pref_registrar_;
   base::ScopedObservation<content::RenderWidgetHost,
                           content::RenderWidgetHostObserver>
       host_{this};

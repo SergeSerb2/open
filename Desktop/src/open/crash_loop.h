@@ -13,8 +13,8 @@ class SequencedTaskRunner;
 namespace open_desktop {
 
 // Counts consecutive quick crashes (< 60 s without a clean exit) per regular
-// profile. Persists the next count synchronously on disk during profile start,
-// before any page can load, and clears it on a clean exit or after 60 seconds.
+// profile. Writes the next count without fsync during profile start, before
+// any page can load, and clears it on a clean exit or after 60 seconds.
 class CrashLoop : public base::SupportsUserData::Data {
  public:
   static constexpr char kFileName[] = "Open Crash Count";

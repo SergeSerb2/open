@@ -55,12 +55,12 @@
      background_color_ = open_desktop::UrlbarPillColor(browser_, dark, hovered);
 --- a/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_view_views.cc
-@@ -780,7 +780,7 @@ void OmniboxViewViews::OnPaint(gfx::Canvas* canvas) {
-             base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
-         text->SetColor(
-             open_desktop::QuietInkColor(
--                open_desktop::IsDarkTheme(GetNativeTheme())));
-+                open_desktop::IsDarkTheme(this)));
-         text->SetElideBehavior(gfx::FADE_TAIL);
-         // Keep the scheme and host visible. With left alignment FADE_TAIL
-         // applies a gradient only to the trailing edge, also during Peek.
+@@ -828,7 +828,7 @@ void OmniboxViewViews::OnPaint(gfx::Canvas* canvas) {
+               base::UnescapeRule::NORMAL, nullptr, nullptr, nullptr));
+         }
+         const SkColor color = open_desktop::QuietInkColor(
+-            open_desktop::IsDarkTheme(GetNativeTheme()));
++            open_desktop::IsDarkTheme(this));
+         if (url_changed || cache.color != color) {
+           cache.color = color;
+           cache.render_text->SetColor(color);

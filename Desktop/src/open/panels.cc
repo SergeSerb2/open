@@ -2802,6 +2802,8 @@ void Panel::HandleLibraryCommand(const std::string& action,
       }
     }
     if (!urls.empty()) {
+      if (auto* archive = Archive::For(profile_))
+        archive->AttachHistory();
       if (auto* service = HistoryServiceFactory::GetForProfile(
               profile_, ServiceAccessType::EXPLICIT_ACCESS)) {
         service->DeleteURLs(urls);
@@ -2832,6 +2834,8 @@ void Panel::HandleLibraryCommand(const std::string& action,
       QueryHistory();
       return std::move(callback).Run(JsonOk());
     }
+    if (auto* archive = Archive::For(profile_))
+      archive->AttachHistory();
     auto* service = HistoryServiceFactory::GetForProfile(
         profile_, ServiceAccessType::EXPLICIT_ACCESS);
     if (service) {
@@ -4945,9 +4949,17 @@ Panels::Panels(BrowserView* owner, views::View* host)
 Panels::~Panels() = default;
 
 void Panels::MaybeWelcome() {
-  LayoutChanged();
   auto* profile = owner_->browser()->GetProfile();
   auto* prefs = profile->GetPrefs();
+  auto* vertical =
+      tabs::VerticalTabStripStateController::From(owner_->browser());
+  const bool collapsed = !prefs->GetBoolean(kSidebarExpanded);
+  if ((vertical && (vertical->GetCollapseState() !=
+                    tabs::VerticalTabStripCollapseState::kExpanded) !=
+                       collapsed) ||
+      !prefs->GetBoolean(kSingleToolbar) || prefs->GetBoolean(kRight)) {
+    LayoutChanged();
+  }
   auto* command = base::CommandLine::ForCurrentProcess();
   if (profile->IsOffTheRecord() ||
       WindowSpaces::From(owner_->browser()).little() ||

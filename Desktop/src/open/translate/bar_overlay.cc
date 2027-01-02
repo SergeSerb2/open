@@ -361,6 +361,20 @@ void TranslateBarHost::SyncPanes() {
     }
   }
 
+  // Drop watchers for hidden tabs so visiting many tabs does not accumulate
+  // inactive WebContentsObservers. SyncPanes re-attaches when a tab returns.
+  std::erase_if(
+      watchers_, [&](const std::unique_ptr<PageWatcher>& watcher) {
+        auto* watched_page = watcher->web_contents();
+        return !watched_page ||
+               std::ranges::none_of(
+                   visible_pages,
+                   [watched_page](
+                       const base::WeakPtr<content::WebContents>& visible) {
+                     return visible.get() == watched_page;
+                   });
+      });
+
   const bool sidebar_on_right =
       owner_->GetProfile()->GetPrefs()->GetBoolean("open.sidebar.on_right");
 

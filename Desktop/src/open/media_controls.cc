@@ -252,29 +252,35 @@ class MediaControlsController::TabWatcher
         discarded_(tab->RegisterWillDiscardContents(
             base::BindRepeating(&TabWatcher::OnWillDiscard,
                                 base::Unretained(this)))) {
-    auto* session = BindMediaSession(tab->GetContents());
-    // A move attaches after the original MediaStartedPlaying events. Seed
-    // only an audio session, then let player events own future transitions.
-    auto info = session->GetMediaSessionInfoSync();
-    if (info) {
-      in_pip_ = info->picture_in_picture_state ==
-                media_session::mojom::MediaPictureInPictureState::
-                    kInPictureInPicture;
-      mic_muted_ =
-          info->microphone_state == media_session::mojom::MicrophoneState::kMuted;
-      camera_muted_ =
-          info->camera_state == media_session::mojom::CameraState::kTurnedOff;
-    }
-    using AudioVideo = media_session::mojom::MediaAudioVideoState;
-    if (web_contents()->IsCurrentlyAudible() ||
-        (info &&
-         info->playback_state ==
-             media_session::mojom::MediaPlaybackState::kPlaying &&
-         info->audio_video_states &&
-         std::ranges::any_of(*info->audio_video_states, [](AudioVideo state) {
-           return state == AudioVideo::kAudioOnly ||
-                  state == AudioVideo::kAudioVideo;
-         }))) {
+    // A move attaches after the original MediaStartedPlaying events. Avoid
+    // eagerly allocating MediaSessionImpl on silent tabs: inspect an existing
+    // session via GetIfExists and bind only when media is active or in PiP.
+    if (auto* session =
+            content::MediaSession::GetIfExists(tab->GetContents())) {
+      auto info = session->GetMediaSessionInfoSync();
+      using AudioVideo = media_session::mojom::MediaAudioVideoState;
+      const bool playing_audio =
+          web_contents()->IsCurrentlyAudible() ||
+          (info &&
+           info->playback_state ==
+               media_session::mojom::MediaPlaybackState::kPlaying &&
+           info->audio_video_states &&
+           std::ranges::any_of(*info->audio_video_states, [](AudioVideo state) {
+             return state == AudioVideo::kAudioOnly ||
+                    state == AudioVideo::kAudioVideo;
+           }));
+      const bool in_pip =
+          info && info->picture_in_picture_state ==
+                      media_session::mojom::MediaPictureInPictureState::
+                          kInPictureInPicture;
+      if (playing_audio || in_pip) {
+        BindMediaSession(session, info.get());
+        if (playing_audio) {
+          attached_playing_ = true;
+          OnPlaybackChanged(true);
+        }
+      }
+    } else if (web_contents()->IsCurrentlyAudible()) {
       attached_playing_ = true;
       OnPlaybackChanged(true);
     }
@@ -374,6 +380,9 @@ class MediaControlsController::TabWatcher
       has_sharing_card_ = false;
       changed = true;
     }
+    if (active) {
+      EnsureMediaSessionBound();
+    }
     if (changed) {
       controller_->NotifyChanged();
     }
@@ -419,9 +428,13 @@ class MediaControlsController::TabWatcher
   }
 
  private:
-  content::MediaSession* BindMediaSession(content::WebContents* contents) {
+  void BindMediaSession(
+      content::MediaSession* session,
+      const media_session::mojom::MediaSessionInfo* existing_info = nullptr) {
+    if (!session) {
+      return;
+    }
     receiver_.reset();
-    auto* session = content::MediaSession::Get(contents);
     session->AddObserver(receiver_.BindNewPipeAndPassRemote());
     const auto& meta = session->GetMediaSessionMetadata();
     metadata_title_ = base::UTF16ToUTF8(meta.title);
@@ -430,7 +443,30 @@ class MediaControlsController::TabWatcher
     actions_ = base::flat_set<media_session::mojom::MediaSessionAction>(
         actions.begin(), actions.end());
     position_ = session->GetMediaSessionPosition();
-    return session;
+    media_session::mojom::MediaSessionInfoPtr fetched_info;
+    const auto* info = existing_info;
+    if (!info) {
+      fetched_info = session->GetMediaSessionInfoSync();
+      info = fetched_info.get();
+    }
+    if (info) {
+      in_pip_ = info->picture_in_picture_state ==
+                media_session::mojom::MediaPictureInPictureState::
+                    kInPictureInPicture;
+      mic_muted_ =
+          info->microphone_state == media_session::mojom::MicrophoneState::kMuted;
+      camera_muted_ =
+          info->camera_state == media_session::mojom::CameraState::kTurnedOff;
+    }
+  }
+
+  void EnsureMediaSessionBound() {
+    if (receiver_.is_bound() || !web_contents()) {
+      return;
+    }
+    if (auto* session = content::MediaSession::GetIfExists(web_contents())) {
+      BindMediaSession(session);
+    }
   }
 
   void OnWillDiscard(tabs::TabInterface*,
@@ -438,7 +474,6 @@ class MediaControlsController::TabWatcher
                      content::WebContents* replacement) {
     ResetSession();
     Observe(replacement);
-    BindMediaSession(replacement);
   }
 
   void ResetSession() {
@@ -458,10 +493,7 @@ class MediaControlsController::TabWatcher
     position_.reset();
   }
 
-  void PrimaryPageChanged(content::Page&) override {
-    ResetSession();
-    BindMediaSession(web_contents());
-  }
+  void PrimaryPageChanged(content::Page&) override { ResetSession(); }
 
   void OnPlaybackChanged(bool now_playing) {
     const bool was_playing = playing_;
@@ -588,9 +620,20 @@ class MediaControlsController::TabWatcher
   }
 
   // content::WebContentsObserver:
+  void MediaSessionCreated(content::MediaSession* session) override {
+    if (!session || receiver_.is_bound()) {
+      return;
+    }
+    BindMediaSession(session);
+    if (has_card_ || has_sharing_card_) {
+      controller_->NotifyChanged();
+    }
+  }
+
   void MediaStartedPlaying(const MediaPlayerInfo& media_info,
                            const content::MediaPlayerId& id) override {
     if (media_info.has_audio) {
+      EnsureMediaSessionBound();
       active_audio_players_.insert(id);
       OnPlaybackChanged(true);
     }
@@ -607,7 +650,12 @@ class MediaControlsController::TabWatcher
     }
   }
 
-  void OnAudioStateChanged(bool) override { controller_->NotifyChanged(); }
+  void OnAudioStateChanged(bool audible) override {
+    if (audible) {
+      EnsureMediaSessionBound();
+    }
+    controller_->NotifyChanged();
+  }
 
   void DidUpdateAudioMutingState(bool) override {
     controller_->NotifyChanged();
@@ -620,6 +668,9 @@ class MediaControlsController::TabWatcher
   }
 
   void MediaPictureInPictureChanged(bool is_picture_in_picture) override {
+    if (is_picture_in_picture) {
+      EnsureMediaSessionBound();
+    }
     in_pip_ = is_picture_in_picture;
     RefreshPipOrFullscreenVisibility();
   }

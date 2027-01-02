@@ -46,6 +46,7 @@ BrowserWindowInterface* OpenInLittleWindow(Profile* profile,
                                            const std::string& container);
 
 bool IsValidMatchType(std::string_view match_type);
+bool HasRules(Profile* profile);
 RouteConfig LoadRules(Profile* profile);
 size_t SaveRules(Profile* profile,
                  std::vector<RouteRule> rules,

@@ -106,6 +106,7 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
 #endif
   void SyncInput();
   void Track();
+  void SchedulePoll(base::TimeDelta delay);
   void Poll();
   void Leave();
   void SetHovered(bool hovered);
@@ -140,7 +141,9 @@ class SidebarReveal : public ui::CompositorAnimationObserver,
   int frame_top_ = -1;
   int frame_height_ = -1;
   std::optional<std::vector<gfx::RectF>> input_;
-  base::RepeatingTimer poll_;
+  base::OneShotTimer poll_;
+  base::TimeDelta poll_interval_ = base::Milliseconds(75);
+  int stationary_polls_ = 0;
   base::OneShotTimer leave_;
 
   base::flat_set<raw_ptr<views::Widget>> bubbles_;

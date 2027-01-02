@@ -175,10 +175,10 @@ std::optional<BoostEntry> DeserializeBoost(const std::string& domain,
   return entry;
 }
 
-DomainStore LoadDomainStore(Profile* profile, const std::string& domain) {
+DomainStore LoadDomainStoreFromDict(const base::DictValue& all,
+                                    const std::string& domain) {
   DomainStore store;
-  const auto* domain_dict =
-      profile->GetPrefs()->GetDict(kBoostsDataPref).FindDict(domain);
+  const auto* domain_dict = all.FindDict(domain);
   if (!domain_dict) {
     return store;
   }
@@ -197,19 +197,28 @@ DomainStore LoadDomainStore(Profile* profile, const std::string& domain) {
   return store;
 }
 
+DomainStore LoadDomainStore(Profile* profile, const std::string& domain) {
+  return LoadDomainStoreFromDict(profile->GetPrefs()->GetDict(kBoostsDataPref),
+                                 domain);
+}
+
 void SaveDomainStore(Profile* profile,
                      const std::string& domain,
                      const DomainStore& store) {
-  base::ListValue list;
-  for (const auto& entry : store.entries) {
-    list.Append(SerializeBoost(entry));
-  }
   auto* prefs = profile->GetPrefs();
   {
     ScopedDictPrefUpdate update(prefs, kBoostsDataPref);
-    update->Set(domain, base::DictValue()
-                            .Set("active_id", store.active_id)
-                            .Set("boosts", std::move(list)));
+    if (store.entries.empty()) {
+      update->Remove(domain);
+    } else {
+      base::ListValue list;
+      for (const auto& entry : store.entries) {
+        list.Append(SerializeBoost(entry));
+      }
+      update->Set(domain, base::DictValue()
+                              .Set("active_id", store.active_id)
+                              .Set("boosts", std::move(list)));
+    }
   }
   prefs->CommitPendingWrite();
 }
@@ -285,11 +294,15 @@ std::optional<BoostEntry> FindActiveBoost(Profile* profile,
   if (!IsEnabled(profile)) {
     return std::nullopt;
   }
+  const auto& all = profile->GetPrefs()->GetDict(kBoostsDataPref);
+  if (all.empty()) {
+    return std::nullopt;
+  }
   const std::string domain = NormalizeDomain(raw_domain);
   if (domain.empty()) {
     return std::nullopt;
   }
-  const auto store = LoadDomainStore(profile, domain);
+  const auto store = LoadDomainStoreFromDict(all, domain);
   if (store.active_id.empty()) {
     return std::nullopt;
   }

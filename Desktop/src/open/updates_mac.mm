@@ -24,7 +24,7 @@
 namespace open_desktop::updates {
 namespace {
 
-constexpr base::TimeDelta kStartDelay = base::Seconds(5);
+constexpr base::TimeDelta kStartDelay = base::Seconds(120);
 constexpr base::TimeDelta kPatience = base::Days(7);
 
 struct State {

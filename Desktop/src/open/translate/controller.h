@@ -138,6 +138,7 @@ class TranslateController
   bool IsPrivateWindow() const;
   std::string CurrentPageHost() const;
   void ObserveTranslateDriver();
+  PageSide* EnsurePageSide();
   void ResetForNavigation();
   void RestoreFromBackForwardCache();
   void SyncDocumentState();

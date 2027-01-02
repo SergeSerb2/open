@@ -61,9 +61,10 @@ bool OpensPeek(tabs::TabInterface* tab, const GURL& to, bool asked) {
          // tab.
          !agents::Controls(page) &&
          (IsBasicsPeek(from, to) ||
-          (to.SchemeIsHTTPOrHTTPS() && !NeedsTab(from) && !NeedsTab(to) &&
+          (to.SchemeIsHTTPOrHTTPS() &&
            (asked || PeeksOtherSite(window->GetProfile(),
-                                    OpenTabData::From(tab), from, to))));
+                                    OpenTabData::From(tab), from, to)) &&
+           !NeedsTab(from) && !NeedsTab(to)));
 }
 
 // In a full stack the top page follows the link itself.
