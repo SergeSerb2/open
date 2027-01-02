@@ -3,7 +3,6 @@ import {watchSurface} from './overlays/surface.js';
 
 const handler = PageSurfaceHandler.getRemote();
 const page = new PageSurfacePageCallbackRouter();
-const progress = document.querySelector<HTMLElement>('#progress')!;
 const preview = document.querySelector<HTMLElement>('section')!;
 const header = document.querySelector<HTMLElement>('header')!;
 const heading = document.querySelector<HTMLElement>('h1')!;
@@ -25,15 +24,13 @@ button.onclick = () => {
 };
 page.update.addListener(model => {
   const {
-    left, top, width, height, loading, longLoad,
+    left, top, width, height,
     shareType, title, author, rows, failed, crashHold, canLoadHeld,
   } = model;
   Object.assign(document.body.style, {
     left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px',
   });
   document.body.style.setProperty('--page-top', top + 'px');
-  progress.classList.toggle('loading', loading);
-  progress.toggleAttribute('long-load', longLoad);
   const showShare = Boolean(shareType) && shareType !== 'split-view';
   const showCrashHold = !showShare && crashHold;
   mode = showShare ? 'share' : showCrashHold ? 'crash-hold' : 'none';

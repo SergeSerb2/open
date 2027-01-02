@@ -112,15 +112,13 @@ interface ToastHandler {
   SetSolidRects(array<SolidRect> rects);
 };
 
-// Created only while the selected page has progress or a share preview.
+// Created only while the selected page has a share preview or crash hold.
 struct ShareRow {
   uint32 depth;
   string label;
   bool folder;
 };
 struct PageSurfaceModel {
-  bool loading;
-  bool long_load;
   int32 top;
   int32 left;
   int32 width;

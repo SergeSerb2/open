@@ -130,8 +130,6 @@ export interface ShareRow {
 }
 
 export interface PageSurfaceModel {
-  loading: boolean;
-  longLoad: boolean;
   top: number;
   left: number;
   width: number;

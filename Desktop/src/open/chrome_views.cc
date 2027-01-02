@@ -1835,6 +1835,32 @@ SkColor SplitActiveOutlineColor(bool dark) {
   return ThemeColor(space_theme::kSky, dark);
 }
 
+SkColor SpaceAccentColor(BrowserWindowInterface* window, bool dark) {
+  const uint32_t fallback =
+      dark ? space_theme::kSky.dark : space_theme::kSky.light;
+  auto* profile = window ? window->GetProfile() : nullptr;
+  if (!profile || profile->IsOffTheRecord())
+    return SkColorSetA(fallback, SK_AlphaOPAQUE);
+  auto* spaces = WindowSpaces::MaybeFrom(window);
+  const auto* active = spaces ? spaces->Find(spaces->active()) : nullptr;
+  if (!active)
+    return SkColorSetA(fallback, SK_AlphaOPAQUE);
+  const auto resolve = [dark, fallback](const Space& space) -> uint32_t {
+    const auto colors = SpaceColors(space);
+    if (!colors)
+      return fallback;
+    return dark ? colors->accent_dark : colors->accent_light;
+  };
+  const auto& blend = spaces->frame_blend;
+  const auto* from = spaces->Find(blend.from);
+  const auto* to = spaces->Find(blend.to);
+  if (!from || !to)
+    return SkColorSetA(resolve(*active), SK_AlphaOPAQUE);
+  return SkColorSetA(
+      space_theme::Blend(resolve(*from), resolve(*to), blend.progress),
+      SK_AlphaOPAQUE);
+}
+
 std::unique_ptr<views::Background> CreateWindowFrameBackground(
     BrowserView* browser_view) {
   return std::make_unique<WindowFrameBackground>(browser_view);

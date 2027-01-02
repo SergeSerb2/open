@@ -77,6 +77,7 @@ SkColor UrlbarPillColor(BrowserWindowInterface* window,
                         bool dark,
                         bool hovered);
 SkColor SplitActiveOutlineColor(bool dark);
+SkColor SpaceAccentColor(BrowserWindowInterface* window, bool dark);
 
 std::unique_ptr<views::Background> CreateWindowFrameBackground(
     BrowserView* browser_view);

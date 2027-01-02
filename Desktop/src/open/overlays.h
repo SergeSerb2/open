@@ -38,7 +38,12 @@ namespace open_desktop {
 inline constexpr int kLittleCloseId = 819534;
 class PageSurface;
 class WindowDrag;
+struct LoadingIndicatorState {
+  bool visible = false;
+  bool long_load = false;
+};
 PageSurface* GetPageSurface(BrowserView* view);
+LoadingIndicatorState GetLoadingIndicatorState(BrowserView* view);
 WindowDrag* GetWindowDrag(BrowserView* view);
 
 struct FrameMode {

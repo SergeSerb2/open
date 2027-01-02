@@ -1669,6 +1669,10 @@ class Host : public views::View,
   // The window closes. TabChanged() does not run without a tab, and there is no
   // page that could get the focus back.
   void TabStripEmpty() override {
+    pending_progress.Stop();
+    started_loading = {};
+    if (auto* indicator = loading_bar())
+      view_->RemoveChildViewT(indicator);
     translate_bars.DismissAll();
     space_color_picker.CommitAndClose();
     if (auto* open = bar())
@@ -2015,6 +2019,27 @@ class Host : public views::View,
     }
     return surface();
   }
+  LoadingBar* loading_bar() {
+    return static_cast<LoadingBar*>(loading_bar_.view());
+  }
+  LoadingBar* EnsureLoadingBar() {
+    if (!loading_bar()) {
+      size_t index = view_->children().size();
+      if (auto* page = surface()) {
+        index = view_->GetIndexOf(page).value_or(index);
+      } else if (auto* strip =
+                     view_->vertical_tab_strip_region_view_for_testing()) {
+        index = view_->GetIndexOf(strip).value_or(index);
+      } else if (auto host_index = view_->GetIndexOf(this)) {
+        index = *host_index;
+      }
+      auto* indicator =
+          view_->AddChildViewAt(std::make_unique<LoadingBar>(view_), index);
+      loading_bar_.SetView(indicator);
+      indicator->Position();
+    }
+    return loading_bar();
+  }
   base::OneShotTimer pending_progress;
   base::TimeTicks started_loading;
   void Progress() {
@@ -2024,24 +2049,25 @@ class Host : public views::View,
     if (!loading) {
       pending_progress.Stop();
       started_loading = {};
-      if (surface())
-        surface()->SetLoading(false, started_loading);
+      if (auto* indicator = loading_bar())
+        indicator->SetLoading(false, started_loading);
       return;
     }
     if (started_loading.is_null())
       started_loading = base::TimeTicks::Now();
-    if (surface()) {
+    if (auto* indicator = loading_bar()) {
       pending_progress.Stop();
-      surface()->SetLoading(true, started_loading);
+      indicator->SetLoading(true, started_loading);
     } else if (!pending_progress.IsRunning()) {
-      // Avoid starting a WebUI renderer for loads that finish immediately.
-      pending_progress.Start(FROM_HERE, base::Milliseconds(80),
-                             base::BindOnce(
-                                 [](Host* host) {
-                                   host->EnsureSurface()->SetLoading(
-                                       true, host->started_loading);
-                                 },
-                                 base::Unretained(this)));
+      // Avoid flashing the loading bar for loads that finish immediately.
+      pending_progress.Start(
+          FROM_HERE, base::Milliseconds(80),
+          base::BindOnce(
+              [](Host* host) {
+                host->EnsureLoadingBar()->SetLoading(true,
+                                                     host->started_loading);
+              },
+              base::Unretained(this)));
     }
   }
   void DidStartLoading() override { Progress(); }
@@ -2105,6 +2131,8 @@ class Host : public views::View,
     Observe(contents);
     if (!WindowSpaces::From(window()).calendar_anchor.empty())
       CalendarPanel(window(), "close");
+    if (auto* indicator = loading_bar())
+      view_->RemoveChildViewT(indicator);
     if (surface())
       view_->RemoveChildViewT(surface());
     PageChanged();
@@ -2445,6 +2473,7 @@ class Host : public views::View,
 
   raw_ptr<BrowserView> view_;
   views::ViewTracker surface_;
+  views::ViewTracker loading_bar_;
   WindowDrag drag{view_};
   ui::ScopedUnownedUserData<SidebarOverlayDelegate> sidebar_delegate_;
   ui::ScopedUnownedUserData<PeekUndoHost> peek_undo_;
@@ -2532,6 +2561,14 @@ void LittleShortcut::OnKeyPressed(const ui::Accelerator&) {
 PageSurface* GetPageSurface(BrowserView* view) {
   auto* host = Get(view);
   return host ? host->surface() : nullptr;
+}
+LoadingIndicatorState GetLoadingIndicatorState(BrowserView* view) {
+  auto* host = view ? Get(view) : nullptr;
+  auto* indicator = host ? host->loading_bar() : nullptr;
+  return {
+      .visible = indicator && indicator->is_loading(),
+      .long_load = indicator && indicator->is_long_load(),
+  };
 }
 WindowDrag* GetWindowDrag(BrowserView* view) {
   auto* host = Get(view);
@@ -2846,6 +2883,8 @@ void LayoutOverlays(BrowserView* view) {
       close->SetVisible(WindowSpaces::From(host->window()).urlbar_only());
       close->SetBounds(view->width() - 42, 8, 34, 34);
     }
+    if (auto* indicator = host->loading_bar())
+      indicator->Position();
     if (auto* surface = host->surface()) {
       surface->SetBoundsRect(view->GetLocalBounds());
       surface->Position();
