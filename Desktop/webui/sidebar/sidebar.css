@@ -142,7 +142,10 @@ svg[filled] {
   overscroll-behavior-x: none;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
-  will-change: scroll-position;
+
+  &:not([single]) {
+    will-change: scroll-position;
+  }
 
   &[single] {
     overflow-x: hidden;
@@ -237,7 +240,7 @@ svg[filled] {
      behind its cloth. A fast swipe rests less on the Spaces between, so they
      stay dark. The color itself follows the fingers (space-pager.ts). */
   @media not (prefers-reduced-motion: reduce) {
-    &[active]::before {
+    &[active]:where(:not([no-light]))::before {
       content: '';
       position: absolute;
       inset: 0;

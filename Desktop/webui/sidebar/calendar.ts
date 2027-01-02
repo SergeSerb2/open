@@ -21,9 +21,24 @@ interface Schedule {
 
 const minute = 60000;
 const hour = 60 * minute;
-const clock = new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit'});
-const hourLabel = new Intl.DateTimeFormat(undefined, {hour: 'numeric'});
-const dayLabel = new Intl.DateTimeFormat(undefined, {weekday: 'short', month: 'short', day: 'numeric'});
+let clockFormat: Intl.DateTimeFormat|null = null;
+let hourLabelFormat: Intl.DateTimeFormat|null = null;
+let dayLabelFormat: Intl.DateTimeFormat|null = null;
+
+function formatClock(time: number): string {
+  clockFormat ??= new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit'});
+  return clockFormat.format(time);
+}
+
+function formatHourLabel(time: number): string {
+  hourLabelFormat ??= new Intl.DateTimeFormat(undefined, {hour: 'numeric'});
+  return hourLabelFormat.format(time);
+}
+
+function formatDayLabel(time: number): string {
+  dayLabelFormat ??= new Intl.DateTimeFormat(undefined, {weekday: 'short', month: 'short', day: 'numeric'});
+  return dayLabelFormat.format(time);
+}
 const meetingHost =
     /^(?:meet\.google\.com|(?:[a-z0-9-]+\.)?zoom\.us|teams\.microsoft\.com|teams\.live\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si|whereby\.com|hangouts\.google\.com)$/i;
 
@@ -176,6 +191,7 @@ export class Calendar {
   private anchor = '';
   private reminderMinutes = 5;
   private timer = 0;
+  private hasBadges = false;
 
   constructor(private sidebar: SidebarRemote, private panel: HTMLElement,
               private findTab: (id: string) => HTMLElement|null) {}
@@ -250,7 +266,7 @@ export class Calendar {
         }
         this.reminded.add(eventKey);
         const mins = Math.max(1, Math.round(remaining / minute));
-        const body = `Starts in ${mins} ${mins === 1 ? 'minute' : 'minutes'} (${clock.format(event.start)})`;
+        const body = `Starts in ${mins} ${mins === 1 ? 'minute' : 'minutes'} (${formatClock(event.start)})`;
         this.sidebar.notifyCalendarEvent(
             id, eventKey, event.title, body, event.eid, event.meetingUrl, event.start);
       }
@@ -258,9 +274,12 @@ export class Calendar {
   }
 
   private render() {
-    for (const badge of document.querySelectorAll('.calendar-countdown')) {
-      badge.closest('[role=tab]')?.removeAttribute('countdown');
-      badge.remove();
+    if (this.hasBadges) {
+      for (const badge of document.querySelectorAll('.calendar-countdown')) {
+        badge.closest('[role=tab]')?.removeAttribute('countdown');
+        badge.remove();
+      }
+      this.hasBadges = false;
     }
     const now = Date.now();
     this.checkReminders(now);
@@ -279,7 +298,7 @@ export class Calendar {
         continue;
       }
       const delta = Math.round((next.start - now) / minute);
-      const when = delta > 60 ? 'at ' + clock.format(next.start) :
+      const when = delta > 60 ? 'at ' + formatClock(next.start) :
           delta > 0 ? 'in ' + delta + 'm' : delta < 0 && essential ? -delta + 'm ago' : 'now';
       const badge = document.createElement('span');
       badge.className = 'calendar-countdown';
@@ -287,9 +306,10 @@ export class Calendar {
       const label = essential ? tab : tab.querySelector('[data-open=tab-label-container]') ?? tab;
       label.append(badge);
       tab.setAttribute('countdown', '');
+      this.hasBadges = true;
     }
-    const key = this.contexts[this.anchor];
-    const anchor = this.findTab(this.anchor);
+    const key = this.anchor ? this.contexts[this.anchor] : undefined;
+    const anchor = key ? this.findTab(this.anchor) : null;
     if (!key || !anchor) {
       return;
     }
@@ -329,11 +349,11 @@ export class Calendar {
     };
     const open = (eid: string) => this.sidebar.openEvent(this.anchor, eid);
     const idOf = (event: Appointment) => (event.eid || event.title) + '|' + event.start;
-    const span = (event: Appointment) => clock.format(event.start) + ' – ' + clock.format(event.end);
+    const span = (event: Appointment) => formatClock(event.start) + ' – ' + formatClock(event.end);
 
     const head = add(panel, 'header', 'calendar-head');
     add(head, 'span', 'calendar-today', 'Today');
-    add(head, 'span', 'calendar-date', dayLabel.format(now));
+    add(head, 'span', 'calendar-date', formatDayLabel(now));
     if (schedule.status !== 'sign-in') {
       iconButton(head, 'calendar-tool', 'new', 'New event', plusPath, () => open(''));
     }
@@ -364,8 +384,8 @@ export class Calendar {
     if (next) {
       const card = add(panel, 'section', 'calendar-next');
       const delta = Math.ceil((next.start - now) / minute);
-      const when = delta <= 0 ? 'Now, until ' + clock.format(next.end) :
-          delta <= 60 ? 'In ' + delta + ' min, ' + clock.format(next.start) : span(next);
+      const when = delta <= 0 ? 'Now, until ' + formatClock(next.end) :
+          delta <= 60 ? 'In ' + delta + ' min, ' + formatClock(next.start) : span(next);
       add(card, 'span', 'calendar-when', when);
       button(card, 'calendar-next-title', 'next', next.title, () => open(next.eid || 'home')).title = span(next);
       if (next.meetingUrl) {
@@ -386,7 +406,7 @@ export class Calendar {
       const grid = add(panel, 'div', 'calendar-hours');
       for (let index = 0; index < hours; index++) {
         add(add(grid, 'div', 'calendar-hour'), 'span', 'calendar-hour-label',
-            hourLabel.format(start + index * hour));
+            formatHourLabel(start + index * hour));
       }
       const line = add(grid, 'div', 'calendar-now');
       const place = (time: number) => (time - start) / (end - start) * 100 + '%';
@@ -426,7 +446,7 @@ export class Calendar {
     for (const event of timed.filter(event => !shown.includes(event) && event !== next)) {
       const row = button(panel, 'calendar-row', idOf(event), '', () => open(event.eid || 'home'));
       add(row, 'span', 'calendar-row-title', event.title);
-      add(row, 'span', 'calendar-row-time', clock.format(event.start));
+      add(row, 'span', 'calendar-row-time', formatClock(event.start));
     }
 
     panel.style.top = Math.max(8, Math.min(innerHeight - panel.offsetHeight - 8,

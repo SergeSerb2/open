@@ -194,7 +194,12 @@ function mediaCard(data: WireMediaCard): MediaCard {
   };
 }
 
-const relativeTimeFormat = new Intl.RelativeTimeFormat(undefined, {numeric: 'auto'});
+let relativeTimeFormat: Intl.RelativeTimeFormat|null = null;
+
+function getRelativeTimeFormat(): Intl.RelativeTimeFormat {
+  relativeTimeFormat ??= new Intl.RelativeTimeFormat(undefined, {numeric: 'auto'});
+  return relativeTimeFormat;
+}
 
 function timeAgo(timestampMs: number): string {
   if (!timestampMs) {
@@ -211,12 +216,13 @@ function timeAgo(timestampMs: number): string {
     ['minute', 60],
     ['second', 1],
   ];
+  const format = getRelativeTimeFormat();
   for (const [unit, secs] of ranges) {
     if (absSeconds >= secs) {
-      return relativeTimeFormat.format(Math.round(secondsDiff / secs), unit);
+      return format.format(Math.round(secondsDiff / secs), unit);
     }
   }
-  return relativeTimeFormat.format(Math.round(secondsDiff), 'second');
+  return format.format(Math.round(secondsDiff), 'second');
 }
 
 function liveFolderErrorLabel(error: string): string {
@@ -305,11 +311,9 @@ let calendarTabs: string[] = [];
 let pills: string[] = [];
 let calendarAnchor = '';
 let hover = 0;
-const panel = document.createElement('aside');
-panel.id = 'calendar-preview';
-const calendar = new Calendar(sidebar, panel, tabById);
-panel.hidden = true;
-document.body.append(panel);
+let calendarPanel: HTMLElement|null = null;
+let calendar: Calendar|null = null;
+let calendarHoverListening = false;
 
 function tabById(id: string) {
   return root.querySelector<HTMLElement>(`[role=tab][data-id="${CSS.escape(id)}"]`);
@@ -401,24 +405,51 @@ function hideLater() {
     hover = window.setTimeout(() => calendarAction('close'), 200);
   }
 }
-panel.onmouseenter = () => clearTimeout(hover);
-panel.onmouseleave = hideLater;
-root.addEventListener('pointerover', e => {
+function onCalendarPointerOver(e: PointerEvent) {
   const tab = (e.target as Element).closest<HTMLElement>('[role=tab]');
   const id = tab?.dataset['id'];
   if (id && calendarTabs.includes(id) && !e.buttons && !tab.contains(e.relatedTarget as Node|null)) {
     clearTimeout(hover);
     hover = window.setTimeout(() => sidebar.calendar(id, 'show'), 400);
   }
-});
-root.addEventListener('pointerout', e => {
+}
+function onCalendarPointerOut(e: PointerEvent) {
   const tab = (e.target as Element).closest('[role=tab]');
   if (tab && !tab.contains(e.relatedTarget as Node|null)) {
     hideLater();
   }
-});
-function updatePanel(prompt: boolean) {
-  const anchor = tabById(calendarAnchor);
+}
+function syncCalendarHoverListeners() {
+  const shouldListen = calendarTabs.length > 0 || calendarAnchor !== '';
+  if (shouldListen === calendarHoverListening) {
+    return;
+  }
+  calendarHoverListening = shouldListen;
+  if (shouldListen) {
+    root.addEventListener('pointerover', onCalendarPointerOver);
+    root.addEventListener('pointerout', onCalendarPointerOut);
+  } else {
+    clearTimeout(hover);
+    root.removeEventListener('pointerover', onCalendarPointerOver);
+    root.removeEventListener('pointerout', onCalendarPointerOut);
+  }
+}
+function ensureCalendar(): {panel: HTMLElement, calendar: Calendar} {
+  if (!calendarPanel) {
+    calendarPanel = document.createElement('aside');
+    calendarPanel.id = 'calendar-preview';
+    calendarPanel.hidden = true;
+    calendarPanel.onmouseenter = () => clearTimeout(hover);
+    calendarPanel.onmouseleave = hideLater;
+    document.body.append(calendarPanel);
+  }
+  if (!calendar) {
+    calendar = new Calendar(sidebar, calendarPanel, tabById);
+  }
+  return {panel: calendarPanel, calendar};
+}
+function updatePanel(panel: HTMLElement, prompt: boolean) {
+  const anchor = calendarAnchor ? tabById(calendarAnchor) : null;
   panel.hidden = !anchor;
   if (!anchor || !prompt) {
     return;
@@ -561,9 +592,20 @@ page.showSidebar.addListener(model => {
   if (changed) window.dispatchEvent(new Event('OpenSpaceLockChanged'));
   offer = model.integrationOffer;
   reportOffer();
-  updatePanel(model.calendarPrompt);
-  calendar.update(model.calendarContexts, pills, calendarAnchor, model.calendarReminderMinutes,
-      model.calendarReminders);
+  syncCalendarHoverListeners();
+  const hasCalendar =
+      calendarTabs.length > 0 ||
+      calendarAnchor !== '' ||
+      model.calendarPrompt ||
+      Object.keys(model.calendarContexts).length > 0 ||
+      Object.keys(model.calendarReminders).length > 0;
+  if (hasCalendar || calendar || calendarPanel) {
+    const activeCalendar = ensureCalendar();
+    updatePanel(activeCalendar.panel, model.calendarPrompt);
+    activeCalendar.calendar.update(
+        model.calendarContexts, pills, calendarAnchor, model.calendarReminderMinutes,
+        model.calendarReminders);
+  }
   if (model.revision) {
     void slideEnd().then(() => sidebar.rendered(model.revision));
   }

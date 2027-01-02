@@ -96,6 +96,7 @@ export class SpacePager {
   private sent = "";
 
   constructor(private readonly events: PagerEvents) {
+    this.element.setAttribute("single", "");
     this.strip.append(this.essentials);
     this.element.append(this.strip);
     this.element.addEventListener("scroll", () => this.onScroll());
@@ -128,7 +129,7 @@ export class SpacePager {
       const from = this.pages[Math.floor(position)]?.id;
       this.structure = structure;
       this.pages = pages;
-      this.element.toggleAttribute("single", pages.length === 1);
+      this.element.toggleAttribute("single", pages.length <= 1);
       place(this.strip, [this.essentials, ...pages.map(page => page.element)]);
       place(this.essentials, [...groups.values()]);
       this.groups = groups;
