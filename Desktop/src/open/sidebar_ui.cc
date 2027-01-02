@@ -574,6 +574,60 @@ class SidebarUI::Handler
       const Panes& all_tabs) {
     const auto& all = spaces().all();
     const Space& active = *spaces().Find(spaces().active());
+    if (all.size() == 1) {
+      const std::string essentials_key = EssentialsKey(active);
+      const bool had_essentials =
+          sent_essentials_.has_value() && !sent_essentials_->empty();
+      if (sent_pages_.empty() && !had_essentials && active.theme_json.empty()) {
+        return;
+      }
+      const auto sent = sent_pages_.find(active.id);
+      const bool single_unchanged =
+          sent_pages_.size() == 1 && !had_essentials &&
+          sent != sent_pages_.end() &&
+          sent->second->essentials == essentials_key &&
+          sent_single_theme_json_ == active.theme_json &&
+          !sent->second->tabs.has_value() &&
+          !sent->second->pinned.has_value() &&
+          !sent->second->resume_tab.has_value();
+      if (single_unchanged) {
+        return;
+      }
+      auto page = mojom::SpacePage::New();
+      page->id = active.id;
+      page->essentials = essentials_key;
+      if (!active.theme_json.empty()) {
+        if (const auto colors = SpaceColors(active)) {
+          page->theme = mojom::SpaceTheme::New(
+              std::vector<uint32_t>(colors->light.begin(), colors->light.end()),
+              std::vector<uint32_t>(colors->dark.begin(), colors->dark.end()),
+              colors->accent_light, colors->accent_dark, colors->texture);
+        }
+      }
+      std::vector<mojom::SpacePagePtr> changed;
+      bool themes_changed = false;
+      if (sent == sent_pages_.end() || sent->second != page) {
+        themes_changed =
+            sent == sent_pages_.end() || sent->second->theme != page->theme;
+        changed.push_back(page.Clone());
+      }
+      sent_pages_.clear();
+      sent_pages_.emplace(active.id, std::move(page));
+      sent_single_theme_json_ = active.theme_json;
+      std::optional<std::vector<mojom::EssentialsGroupPtr>> update;
+      if (had_essentials) {
+        sent_essentials_.emplace();
+        update.emplace();
+      }
+      if (!changed.empty() || update) {
+        page_->ShowSpaces(std::move(changed), std::move(update));
+      }
+      if (themes_changed) {
+        spaces().frame_blend.changed.Notify();
+      }
+      return;
+    }
+    sent_single_theme_json_.reset();
     std::map<std::string, std::vector<mojom::RowPtr>> tabs, essentials;
     for (auto* tab : all_tabs) {
       const auto& data = OpenTabData::From(tab);
@@ -1560,6 +1614,7 @@ class SidebarUI::Handler
   std::optional<std::string> reveal_folder_;
   // What the page last got from ShowSpaces.
   std::map<std::string, mojom::SpacePagePtr> sent_pages_;
+  std::optional<std::string> sent_single_theme_json_;
   std::optional<std::vector<mojom::EssentialsGroupPtr>> sent_essentials_;
   base::CallbackListSubscription changes_;
   base::CallbackListSubscription media_changes_;

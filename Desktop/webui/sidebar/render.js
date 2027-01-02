@@ -14,6 +14,7 @@ import { folderIcon, updateFolderIcon } from "./folder-icon.js";
 import { mountMediaControls } from "./media.js";
 import { place, SpacePager } from "./space-pager.js";
 const kSvgNs = "http://www.w3.org/2000/svg";
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function accelHeld(event) {
     return navigator.platform.includes("Mac") ? event.metaKey : event.ctrlKey;
 }
@@ -171,6 +172,88 @@ function createTab(id) {
     tab.append(el("div", "tab-background"), content);
     return tab;
 }
+function sameTabRow(prev, data, kind, separate, selected, resumes) {
+    const changedUrl = data.changedUrl;
+    const peek = data.peek ?? null;
+    const hasChangedUrl = changedUrl !== null;
+    const hasPeek = peek !== null;
+    return prev.id === data.id &&
+        prev.title === data.title &&
+        prev.active === data.active &&
+        prev.favicon === data.favicon &&
+        prev.unloaded === data.unloaded &&
+        prev.hasChangedUrl === hasChangedUrl &&
+        (!changedUrl || (prev.changedUrlFavicon === changedUrl.favicon &&
+            prev.changedUrlTitle === changedUrl.title)) &&
+        prev.multiselected === data.multiselected &&
+        prev.audible === data.audible &&
+        prev.muted === Boolean(data.muted) &&
+        prev.splitId === (data.splitId ?? null) &&
+        prev.sublabel === (data.sublabel ?? null) &&
+        prev.agent === Boolean(data.agent) &&
+        prev.unread === Boolean(data.unread) &&
+        prev.hasPeek === hasPeek &&
+        (!peek || (prev.peekFavicon === peek.favicon && prev.peekTitle === peek.title)) &&
+        prev.kind === kind &&
+        prev.separate === separate &&
+        prev.selected === selected &&
+        prev.resumes === resumes;
+}
+function saveDrawnTab(target, data, kind, separate, selected, resumes) {
+    const changedUrl = data.changedUrl;
+    const peek = data.peek ?? null;
+    const hasChangedUrl = changedUrl !== null;
+    const hasPeek = peek !== null;
+    if (target) {
+        target.id = data.id;
+        target.title = data.title;
+        target.active = data.active;
+        target.favicon = data.favicon;
+        target.unloaded = data.unloaded;
+        target.hasChangedUrl = hasChangedUrl;
+        target.changedUrlFavicon = changedUrl ? changedUrl.favicon : null;
+        target.changedUrlTitle = changedUrl ? changedUrl.title : "";
+        target.multiselected = data.multiselected;
+        target.audible = data.audible;
+        target.muted = Boolean(data.muted);
+        target.splitId = data.splitId ?? null;
+        target.sublabel = data.sublabel ?? null;
+        target.agent = Boolean(data.agent);
+        target.unread = Boolean(data.unread);
+        target.hasPeek = hasPeek;
+        target.peekFavicon = peek ? peek.favicon : null;
+        target.peekTitle = peek ? peek.title : "";
+        target.kind = kind;
+        target.separate = separate;
+        target.selected = selected;
+        target.resumes = resumes;
+        return target;
+    }
+    return {
+        id: data.id,
+        title: data.title,
+        active: data.active,
+        favicon: data.favicon,
+        unloaded: data.unloaded,
+        hasChangedUrl,
+        changedUrlFavicon: changedUrl ? changedUrl.favicon : null,
+        changedUrlTitle: changedUrl ? changedUrl.title : "",
+        multiselected: data.multiselected,
+        audible: data.audible,
+        muted: Boolean(data.muted),
+        splitId: data.splitId ?? null,
+        sublabel: data.sublabel ?? null,
+        agent: Boolean(data.agent),
+        unread: Boolean(data.unread),
+        hasPeek,
+        peekFavicon: peek ? peek.favicon : null,
+        peekTitle: peek ? peek.title : "",
+        kind,
+        separate,
+        selected,
+        resumes,
+    };
+}
 function updateTab(tab, data, kind, duplicate, selected, resumes) {
     toggle(tab, "essential", kind === "essential");
     toggle(tab, "pinned", kind !== "normal");
@@ -304,9 +387,16 @@ function markOverflow(rows, lists) {
     const labels = [...rows].map(row => find(row, "tab-label-container"));
     const wide = labels.map(label => label.scrollWidth > label.clientWidth);
     const tall = [...lists].map(list => [list, list.scrollHeight > list.clientHeight]);
-    labels.forEach((label, index) => toggle(label, "overflowing", wide[index]));
+    labels.forEach((label, index) => {
+        const overflowing = wide[index];
+        if (label.hasAttribute("overflowing") !== overflowing) {
+            toggle(label, "overflowing", overflowing);
+        }
+    });
     for (const [list, overflowing] of tall) {
-        toggle(list, "overflowing", overflowing);
+        if (list.hasAttribute("overflowing") !== overflowing) {
+            toggle(list, "overflowing", overflowing);
+        }
     }
 }
 function createSpaceView(id) {
@@ -356,28 +446,8 @@ function createSpaceView(id) {
     return {
         page, space, icon, name, scroll, pinned, pinnedList, separator, clear, tabs, tabList, newTab,
         status, message, unlock, agent, agentText, agentContinue, rows: undefined, revealed: undefined,
+        essentialsHeight: undefined,
     };
-}
-// Scrolls the selected row into view when it is another row than last time;
-// otherwise the offset the user chose stays. A far row comes at once.
-function reveal(view, smooth) {
-    const { scroll } = view;
-    if (!scroll.clientHeight) {
-        return;
-    }
-    const row = scroll.querySelector('[data-open="tab"]:is([aria-selected="true"], [resumes])');
-    const id = row?.dataset["id"] ?? "";
-    if (id === view.revealed) {
-        return;
-    }
-    view.revealed = id;
-    if (row) {
-        const list = scroll.getBoundingClientRect();
-        const { top, bottom } = row.getBoundingClientRect();
-        const distance = Math.min(top - list.top, Math.max(bottom - list.bottom, 0));
-        const near = Math.abs(distance) < scroll.clientHeight;
-        scroll.scrollBy({ top: distance, behavior: smooth && near ? "smooth" : "instant" });
-    }
 }
 // The colors of a themed Space for everything inside `element`.
 function setTheme(element, theme) {
@@ -859,18 +929,124 @@ export function mountSidebar(sidebar, actions) {
     });
     // Every page leaves room for the Essentials over it.
     function layoutEssentials(pages) {
-        const heights = new Map([...essentials].map(([key, group]) => [key, group.offsetHeight]));
+        const heights = new Map();
+        for (const [key, group] of essentials) {
+            heights.set(key, group.offsetHeight);
+        }
         for (const { id, essentials: key } of pages) {
-            views.get(id).space.style.setProperty("--open-essentials-height", `${heights.get(key)}px`);
+            const view = views.get(id);
+            const height = heights.get(key) ?? 0;
+            if (view.essentialsHeight !== height) {
+                view.essentialsHeight = height;
+                view.space.style.setProperty("--open-essentials-height", `${height}px`);
+            }
         }
     }
-    function layoutSwitcher() {
-        toggle(switcher, "icons-overflow", spaceButtons.size * kMinSpaceButton > switcher.clientWidth);
-        const button = switcher.querySelector("[active]");
-        if (button) {
-            const { left, right } = switcher.getBoundingClientRect();
-            const box = button.getBoundingClientRect();
-            switcher.scrollLeft += Math.min(box.left - left, Math.max(box.right - right, 0));
+    // Batches all geometry reads across Essentials height, label/list overflow,
+    // selected-row reveal, and Space switcher before applying DOM writes so one
+    // render triggers a single layout pass instead of sequential forced reflows.
+    function syncLayout(pass) {
+        const heights = new Map();
+        for (const [key, group] of essentials) {
+            heights.set(key, group.offsetHeight);
+        }
+        const essentialWrites = [];
+        const deltaByView = new Map();
+        for (const { id, essentials: key } of pass.pages) {
+            const view = views.get(id);
+            const height = heights.get(key) ?? 0;
+            const prevHeight = view.essentialsHeight ?? 0;
+            if (height !== prevHeight) {
+                deltaByView.set(view, height - prevHeight);
+            }
+            if (view.essentialsHeight !== height) {
+                essentialWrites.push({ view, height });
+            }
+        }
+        const labelWrites = [];
+        if (pass.overflowRows) {
+            for (const row of pass.overflowRows) {
+                const label = find(row, "tab-label-container");
+                const overflowing = label.scrollWidth > label.clientWidth;
+                if (label.hasAttribute("overflowing") !== overflowing) {
+                    labelWrites.push({ label, overflowing });
+                }
+            }
+        }
+        const listWrites = [];
+        const revealWrites = [];
+        if (pass.checkLists || pass.doReveal) {
+            for (const view of views.values()) {
+                const { scroll } = view;
+                const deltaH = deltaByView.get(view) ?? 0;
+                const effectiveHeight = Math.max(0, scroll.clientHeight - deltaH);
+                if (pass.checkLists) {
+                    const overflowing = scroll.scrollHeight > effectiveHeight;
+                    if (scroll.hasAttribute("overflowing") !== overflowing) {
+                        listWrites.push({ scroll, overflowing });
+                    }
+                }
+                if (pass.doReveal && effectiveHeight > 0) {
+                    const row = scroll.querySelector('[data-open="tab"]:is([aria-selected="true"], [resumes])');
+                    const id = row?.dataset["id"] ?? "";
+                    if (id !== view.revealed) {
+                        let distance = 0;
+                        let behavior = "instant";
+                        if (row) {
+                            const list = scroll.getBoundingClientRect();
+                            const { top, bottom } = row.getBoundingClientRect();
+                            distance = Math.min(top - list.top, Math.max(bottom - list.bottom + deltaH, 0));
+                            const smooth = !pass.revealStill && !view.page.inert;
+                            const near = Math.abs(distance) < effectiveHeight;
+                            behavior = smooth && near ? "smooth" : "instant";
+                        }
+                        revealWrites.push({ view, id, distance, behavior });
+                    }
+                }
+            }
+        }
+        let switcherOverflow = false;
+        let switcherOverflowChanged = false;
+        let switcherScrollDelta = 0;
+        let activeSpaceButton = null;
+        if (pass.doSwitcher) {
+            switcherOverflow = spaceButtons.size * kMinSpaceButton > switcher.clientWidth;
+            switcherOverflowChanged = switcher.hasAttribute("icons-overflow") !== switcherOverflow;
+            activeSpaceButton = switcher.querySelector("[active]");
+            if (!switcherOverflowChanged && activeSpaceButton) {
+                const { left, right } = switcher.getBoundingClientRect();
+                const box = activeSpaceButton.getBoundingClientRect();
+                switcherScrollDelta = Math.min(box.left - left, Math.max(box.right - right, 0));
+            }
+        }
+        for (const { view, height } of essentialWrites) {
+            view.essentialsHeight = height;
+            view.space.style.setProperty("--open-essentials-height", `${height}px`);
+        }
+        for (const { label, overflowing } of labelWrites) {
+            toggle(label, "overflowing", overflowing);
+        }
+        for (const { scroll, overflowing } of listWrites) {
+            toggle(scroll, "overflowing", overflowing);
+        }
+        for (const { view, id, distance, behavior } of revealWrites) {
+            view.revealed = id;
+            if (distance) {
+                view.scroll.scrollBy({ top: distance, behavior });
+            }
+        }
+        if (pass.doSwitcher) {
+            if (switcherOverflowChanged) {
+                toggle(switcher, "icons-overflow", switcherOverflow);
+                if (activeSpaceButton) {
+                    const { left, right } = switcher.getBoundingClientRect();
+                    const box = activeSpaceButton.getBoundingClientRect();
+                    switcherScrollDelta = Math.min(box.left - left, Math.max(box.right - right, 0));
+                }
+            }
+            if (switcherScrollDelta) {
+                switcher.scrollLeft += switcherScrollDelta;
+            }
         }
     }
     // A wheel without a horizontal axis reaches every icon too.
@@ -887,16 +1063,18 @@ export function mountSidebar(sidebar, actions) {
     const resized = new ResizeObserver(() => {
         clearTimeout(settled);
         settled = setTimeout(() => markOverflow(tabRows.values(), lists()), 100);
-        layoutEssentials(shownPages);
-        if (!drag.active) {
-            for (const view of views.values()) {
-                reveal(view, false);
-            }
-        }
-        layoutSwitcher();
+        syncLayout({
+            pages: shownPages,
+            overflowRows: null,
+            checkLists: false,
+            doReveal: !drag.active,
+            revealStill: true,
+            doSwitcher: true,
+        });
     });
     resized.observe(sidebar);
     function draw(model) {
+        const initial = current === null;
         const switched = current?.activeSpaceId !== model.activeSpaceId;
         const recounted = current?.spaces.length !== model.spaces.length;
         const activeTab = model.essentials.find(tab => tab.active)?.id ||
@@ -922,9 +1100,9 @@ export function mountSidebar(sidebar, actions) {
             const separate = row === hoveredPin && duplicate;
             const selected = data.active && !model.urlbarNewtab;
             const resumes = data.id === resumeTab;
-            const drawing = JSON.stringify([data, kind, separate, selected, resumes]);
-            if (drawn.get(row) !== drawing) {
-                drawn.set(row, drawing);
+            const prev = drawn.get(row);
+            if (!prev || !sameTabRow(prev, data, kind, separate, selected, resumes)) {
+                drawn.set(row, saveDrawnTab(prev, data, kind, separate, selected, resumes));
                 updateTab(row, data, kind, separate, selected, resumes);
                 changedRows.add(row);
             }
@@ -1102,6 +1280,12 @@ export function mountSidebar(sidebar, actions) {
             place(view.tabs, model.newTabTop === false ? [view.tabList, view.newTab] : [view.newTab, view.tabList]);
             toggle(view.page, "inert", !active);
             toggle(view.space, "active", active);
+            if (initial && active) {
+                view.space.setAttribute("no-light", "");
+            }
+            else if (!active && view.space.hasAttribute("no-light")) {
+                view.space.removeAttribute("no-light");
+            }
             toggle(view.space, "locked", !!space.locked);
             toggle(view.scroll, "inert", !!space.locked);
             place(view.space, [view.space.firstElementChild, ...(space.agent ? [view.agent] : []),
@@ -1174,18 +1358,14 @@ export function mountSidebar(sidebar, actions) {
                 }
             }
         }
-        layoutEssentials(pages);
-        markOverflow([...changedRows].filter(row => sidebar.contains(row)), lists());
-        const still = switched || matchMedia("(prefers-reduced-motion: reduce)").matches;
-        // A drag has the scroll position.
-        if (!drag.active) {
-            for (const view of views.values()) {
-                reveal(view, !still && !view.page.inert);
-            }
-        }
-        if (switched || recounted) {
-            layoutSwitcher();
-        }
+        syncLayout({
+            pages,
+            overflowRows: changedRows.size ? [...changedRows].filter(row => sidebar.contains(row)) : null,
+            checkLists: true,
+            doReveal: !drag.active,
+            revealStill: switched || reducedMotion.matches,
+            doSwitcher: switched || recounted,
+        });
         if (previewFolderId) {
             if (switched || isDragging()) {
                 hideFolderPreview();
