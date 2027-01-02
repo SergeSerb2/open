@@ -280,9 +280,6 @@ class MediaControlsController::TabWatcher
           OnPlaybackChanged(true);
         }
       }
-    } else if (web_contents()->IsCurrentlyAudible()) {
-      attached_playing_ = true;
-      OnPlaybackChanged(true);
     }
   }
 

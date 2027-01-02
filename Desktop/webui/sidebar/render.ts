@@ -1085,25 +1085,22 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
   }
 
   // Batches all geometry reads across Essentials height, label/list overflow,
-  // selected-row reveal, and Space switcher before applying DOM writes so one
-  // render triggers a single layout pass instead of sequential forced reflows.
+  // selected-row reveal, and Space switcher before applying DOM writes so
+  // steady-state renders trigger a single layout pass. When Essentials height
+  // actually changes (first render or tile row added/removed), apply it before
+  // measuring scroll containers so [overflowing] and reveal use exact heights.
   function syncLayout(pass: LayoutPass): void {
     const heights = new Map<string, number>();
     for (const [key, group] of essentials) {
       heights.set(key, group.offsetHeight);
     }
 
-    const essentialWrites: Array<{ view: SpaceView; height: number }> = [];
-    const deltaByView = new Map<SpaceView, number>();
     for (const { id, essentials: key } of pass.pages) {
       const view = views.get(id)!;
       const height = heights.get(key) ?? 0;
-      const prevHeight = view.essentialsHeight ?? 0;
-      if (height !== prevHeight) {
-        deltaByView.set(view, height - prevHeight);
-      }
       if (view.essentialsHeight !== height) {
-        essentialWrites.push({ view, height });
+        view.essentialsHeight = height;
+        view.space.style.setProperty("--open-essentials-height", `${height}px`);
       }
     }
 
@@ -1123,15 +1120,14 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
     if (pass.checkLists || pass.doReveal) {
       for (const view of views.values()) {
         const { scroll } = view;
-        const deltaH = deltaByView.get(view) ?? 0;
-        const effectiveHeight = Math.max(0, scroll.clientHeight - deltaH);
+        const height = scroll.clientHeight;
         if (pass.checkLists) {
-          const overflowing = scroll.scrollHeight > effectiveHeight;
+          const overflowing = scroll.scrollHeight > height;
           if (scroll.hasAttribute("overflowing") !== overflowing) {
             listWrites.push({ scroll, overflowing });
           }
         }
-        if (pass.doReveal && effectiveHeight > 0) {
+        if (pass.doReveal && height > 0) {
           const row = scroll.querySelector<HTMLElement>('[data-open="tab"]:is([aria-selected="true"], [resumes])');
           const id = row?.dataset["id"] ?? "";
           if (id !== view.revealed) {
@@ -1140,9 +1136,9 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
             if (row) {
               const list = scroll.getBoundingClientRect();
               const { top, bottom } = row.getBoundingClientRect();
-              distance = Math.min(top - list.top, Math.max(bottom - list.bottom + deltaH, 0));
+              distance = Math.min(top - list.top, Math.max(bottom - list.bottom, 0));
               const smooth = !pass.revealStill && !view.page.inert;
-              const near = Math.abs(distance) < effectiveHeight;
+              const near = Math.abs(distance) < height;
               behavior = smooth && near ? "smooth" : "instant";
             }
             revealWrites.push({ view, id, distance, behavior });
@@ -1166,10 +1162,6 @@ export function mountSidebar(sidebar: HTMLElement, actions: SidebarActions): Mou
       }
     }
 
-    for (const { view, height } of essentialWrites) {
-      view.essentialsHeight = height;
-      view.space.style.setProperty("--open-essentials-height", `${height}px`);
-    }
     for (const { label, overflowing } of labelWrites) {
       toggle(label, "overflowing", overflowing);
     }

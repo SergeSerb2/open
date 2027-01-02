@@ -68,6 +68,10 @@ class RouteConfigCache : public base::SupportsUserData::Data,
                          public ProfileObserver {
  public:
   static const RouteConfig& Get(Profile* profile) {
+    if (!profile || profile->ShutdownStarted() || !profile->GetPrefs()) {
+      static const base::NoDestructor<RouteConfig> empty;
+      return *empty;
+    }
     auto* cache =
         static_cast<RouteConfigCache*>(profile->GetUserData(kRouteCacheKey));
     if (!cache) {
